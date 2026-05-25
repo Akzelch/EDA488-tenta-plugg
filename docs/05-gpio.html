@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 · GPIO — ports, pins &amp; config — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html" class="active">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">05 · Reading and driving pins</div>
+    <h1>GPIO — ports, pins &amp; configuration</h1>
+    <p class="lede">
+      Every peripheral question eventually touches a pin. Before you can route a button to
+      EXTI, blink an LED, or wire a USART, you have to tell the GPIO block what each pin
+      <em>is</em>. This page is the one register layout you will reach for on nearly every
+      exam question — so it earns the most detail.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#model">The mental model — one nibble per pin</a></li>
+      <li><a href="#ports">Five ports, one layout</a></li>
+      <li><a href="#map">The register map</a></li>
+      <li><a href="#cfg">CFGLR / CFGHR — the heart of it</a></li>
+      <li><a href="#table">The CNF·MODE table (memorise this)</a></li>
+      <li><a href="#slot">Finding a pin's 4-bit slot</a></li>
+      <li><a href="#read">INDR — reading a pin</a></li>
+      <li><a href="#write">OUTDR, BSHR, BCR — driving a pin</a></li>
+      <li><a href="#clock">The clock trap — a port does nothing until RCC enables it</a></li>
+      <li><a href="#helpers">8- and 16-bit access helpers</a></li>
+      <li><a href="#examples">Worked examples from Lab 4</a></li>
+      <li><a href="#checklist">The configuration recipe</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="model">The mental model — one nibble per pin</h2>
+  <p>
+    A GPIO port is 16 pins. Almost everything about a single pin — direction, drive type,
+    speed — is encoded in <strong>4 bits</strong>. Sixteen pins × 4 bits = 64 bits, which is
+    why configuration is split across <em>two</em> 32-bit registers: <code>CFGLR</code> for
+    pins 0–7 and <code>CFGHR</code> for pins 8–15. The other registers (input, output, set,
+    clear) are <strong>one bit per pin</strong>, so they're 16 bits wide.
+  </p>
+
+  <div class="callout note">
+    <span class="badge">The whole port in one sentence</span>
+    <div>
+      <em>Configure</em> a pin with its 4-bit slot in <code>CFGLR</code>/<code>CFGHR</code>,
+      <em>read</em> it from <code>INDR</code>, and <em>drive</em> it with
+      <code>OUTDR</code> (or atomically with <code>BSHR</code>/<code>BCR</code>).
+      That's the entire block.
+    </div>
+  </div>
+
+  <h2 id="ports">Five ports, one layout</h2>
+  <p>
+    MD307 exposes ports A–E. They are identical blocks at fixed base addresses, spaced
+    <code>0x400</code> apart. Every register below is an offset from one of these bases.
+  </p>
+
+  <table>
+    <thead><tr><th>Port</th><th>Base address</th><th>RCC enable bit (APB2)</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">GPIO A</td><td class="mono">0x40010800</td><td class="mono">IOPAEN (1&lt;&lt;2)</td></tr>
+      <tr><td class="mono">GPIO B</td><td class="mono">0x40010C00</td><td class="mono">IOPBEN (1&lt;&lt;3)</td></tr>
+      <tr><td class="mono">GPIO C</td><td class="mono">0x40011000</td><td class="mono">IOPCEN (1&lt;&lt;4)</td></tr>
+      <tr><td class="mono">GPIO D</td><td class="mono">0x40011400</td><td class="mono">IOPDEN (1&lt;&lt;5)</td></tr>
+      <tr><td class="mono">GPIO E</td><td class="mono">0x40011800</td><td class="mono">IOPEEN (1&lt;&lt;6)</td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    In the lab header these are <code>GPIO_A … GPIO_E</code> (raw base addresses) and
+    <code>GPIOA … GPIOE</code> (typed struct pointers). The accessor macros take a base
+    address: <code>GPIO_CFGLR(GPIO_C)</code>, <code>GPIO_BSHR(GPIO_C)</code>, etc.
+  </p>
+
+  <h2 id="map">The register map</h2>
+
+  <table>
+    <thead><tr><th>Offset</th><th>Register</th><th>Width</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">0x00</td><td class="mono"><span class="reg">CFGLR</span></td><td class="mono">32</td><td>Config for pins 0–7 (4 bits each)</td></tr>
+      <tr><td class="mono">0x04</td><td class="mono"><span class="reg">CFGHR</span></td><td class="mono">32</td><td>Config for pins 8–15 (4 bits each)</td></tr>
+      <tr><td class="mono">0x08</td><td class="mono"><span class="reg">INDR</span></td><td class="mono">16</td><td>Input Data — read pin levels (write has no effect)</td></tr>
+      <tr><td class="mono">0x0C</td><td class="mono"><span class="reg">OUTDR</span></td><td class="mono">16</td><td>Output Data — pin level if output; pull direction if input-with-pull</td></tr>
+      <tr><td class="mono">0x10</td><td class="mono"><span class="reg">BSHR</span></td><td class="mono">32</td><td>Bit Set/Reset — atomic set (low 16) &amp; reset (high 16)</td></tr>
+      <tr><td class="mono">0x14</td><td class="mono"><span class="reg">BCR</span></td><td class="mono">16</td><td>Bit Clear — atomic reset only</td></tr>
+      <tr><td class="mono">0x18</td><td class="mono"><span class="reg">LCKR</span></td><td class="mono">32</td><td>Config Lock — freeze CFG registers via a write sequence</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="cfg">CFGLR / CFGHR — the heart of it</h2>
+  <p>
+    Each pin owns a contiguous 4-bit field. Inside that nibble the top two bits are
+    <strong>CNF</strong> (what kind of pin) and the bottom two are <strong>MODE</strong>
+    (direction + speed):
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">CFGLR</span> — pins 0–7, four bits each</span>
+      <span class="addr">offset 0x00</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s4">31:28</div>
+      <div class="s4">27:24</div>
+      <div class="s4">23:20</div>
+      <div class="s4">19:16</div>
+      <div class="s4">15:12</div>
+      <div class="s4">11:8</div>
+      <div class="s4">7:4</div>
+      <div class="s4">3:0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s4 hl3">pin7</div>
+      <div class="s4 used">pin6</div>
+      <div class="s4 hl3">pin5</div>
+      <div class="s4 used">pin4</div>
+      <div class="s4 hl3">pin3</div>
+      <div class="s4 used">pin2</div>
+      <div class="s4 hl3">pin1</div>
+      <div class="s4 used">pin0</div>
+    </div>
+    <div class="bf-legend">
+      <span>Each nibble = <strong>CNF</strong>[3:2] · <strong>MODE</strong>[1:0]</span>
+      <span><strong>CFGHR</strong> (offset 0x04) is identical but covers pins 8–15.</span>
+    </div>
+  </div>
+
+  <div class="callout tip">
+    <span class="badge">Nibble anatomy</span>
+    <div>
+      A single pin's 4-bit field reads <code>[ CNF1 CNF0 MODE1 MODE0 ]</code> — the top two
+      bits are CNF, the bottom two are MODE.
+      So the field value is simply <code>(CNF &lt;&lt; 2) | MODE</code>. Floating input is
+      CNF&nbsp;<code>01</code> + MODE&nbsp;<code>00</code> = <code>0100</code> = <code>0x4</code>.
+    </div>
+  </div>
+
+  <h2 id="table">The CNF·MODE table — memorise this</h2>
+  <p>
+    Sixteen combinations, but you only ever use a handful. <strong>MODE = 00 means input</strong>;
+    any other MODE means output and also sets the slew-rate cap. CNF then refines the flavour.
+  </p>
+
+  <table>
+    <thead>
+      <tr><th>CNF</th><th>MODE</th><th>Field (bin / hex)</th><th>Function</th></tr>
+    </thead>
+    <tbody>
+      <tr><td class="mono">00</td><td class="mono">00</td><td class="mono">0000 / 0x0</td><td>Analog input</td></tr>
+      <tr><td class="mono">01</td><td class="mono">00</td><td class="mono">0100 / 0x4</td><td><span class="bright">Floating input</span> — the default for an EXTI source</td></tr>
+      <tr><td class="mono">10</td><td class="mono">00</td><td class="mono">1000 / 0x8</td><td>Input with pull-up / pull-down (direction chosen via <code>OUTDR</code>)</td></tr>
+      <tr><td class="mono">11</td><td class="mono">00</td><td class="mono">1100 / 0xC</td><td><span style="color:var(--red)">DO NOT USE</span></td></tr>
+      <tr><td class="mono">00</td><td class="mono">01</td><td class="mono">0001 / 0x1</td><td>Output push-pull, max 10 MHz</td></tr>
+      <tr><td class="mono">00</td><td class="mono">10</td><td class="mono">0010 / 0x2</td><td><span class="bright">Output push-pull, max 2 MHz</span> — the usual LED/reset line</td></tr>
+      <tr><td class="mono">00</td><td class="mono">11</td><td class="mono">0011 / 0x3</td><td>Output push-pull, max 50 MHz</td></tr>
+      <tr><td class="mono">01</td><td class="mono">01</td><td class="mono">0101 / 0x5</td><td>Output open-drain, max 10 MHz</td></tr>
+      <tr><td class="mono">01</td><td class="mono">10</td><td class="mono">0110 / 0x6</td><td><span class="bright">Output open-drain, max 2 MHz</span> — keypad rows</td></tr>
+      <tr><td class="mono">01</td><td class="mono">11</td><td class="mono">0111 / 0x7</td><td>Output open-drain, max 50 MHz</td></tr>
+      <tr><td class="mono">10</td><td class="mono">01</td><td class="mono">1001 / 0x9</td><td>Alternate-function push-pull, max 10 MHz</td></tr>
+      <tr><td class="mono">10</td><td class="mono">10</td><td class="mono">1010 / 0xA</td><td>Alternate-function push-pull, max 2 MHz</td></tr>
+      <tr><td class="mono">10</td><td class="mono">11</td><td class="mono">1011 / 0xB</td><td>Alternate-function push-pull, max 50 MHz — e.g. USART1 TX</td></tr>
+      <tr><td class="mono">11</td><td class="mono">01</td><td class="mono">1101 / 0xD</td><td>Alternate-function open-drain, max 10 MHz</td></tr>
+      <tr><td class="mono">11</td><td class="mono">10</td><td class="mono">1110 / 0xE</td><td>Alternate-function open-drain, max 2 MHz</td></tr>
+      <tr><td class="mono">11</td><td class="mono">11</td><td class="mono">1111 / 0xF</td><td>Alternate-function open-drain, max 50 MHz</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout note">
+    <span class="badge">When do I need "alternate function"?</span>
+    <div>
+      <em>Alternate function</em> (CNF top bit = 1, on an output) hands the pin over to a
+      peripheral instead of plain GPIO. A USART transmit pin, a timer output, an SPI clock —
+      those are AF outputs. A plain input you read yourself, or an EXTI source, stays a
+      normal input. A pin you drive high/low yourself (LED, flip-flop reset) is a normal
+      push-pull or open-drain output.
+    </div>
+  </div>
+
+  <h2 id="slot">Finding a pin's 4-bit slot</h2>
+  <p>This is the arithmetic you'll repeat constantly. For pin <code>p</code>:</p>
+
+  <div class="callout tip">
+    <span class="badge">The formula</span>
+    <div>
+      <pre style="margin: 0;">register = (p &lt; 8) ? CFGLR : CFGHR
+offset   = (p % 8) * 4        // bit position of the nibble
+mask     = 0xF  &lt;&lt; offset     // the 4 bits to clear
+value    = field &lt;&lt; offset    // the new 4-bit config, shifted in</pre>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Pin</th><th>Register</th><th>Offset</th><th>Mask</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">PA0</td><td class="mono">CFGLR</td><td class="mono">0</td><td class="mono">0x0000000F</td></tr>
+      <tr><td class="mono">PC4</td><td class="mono">CFGLR</td><td class="mono">16</td><td class="mono">0x000F0000</td></tr>
+      <tr><td class="mono">PD7</td><td class="mono">CFGLR</td><td class="mono">28</td><td class="mono">0xF0000000</td></tr>
+      <tr><td class="mono">PB8</td><td class="mono">CFGHR</td><td class="mono">0</td><td class="mono">0x0000000F</td></tr>
+      <tr><td class="mono">PB12</td><td class="mono">CFGHR</td><td class="mono">16</td><td class="mono">0x000F0000</td></tr>
+      <tr><td class="mono">PD15</td><td class="mono">CFGHR</td><td class="mono">28</td><td class="mono">0xF0000000</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout gotcha">
+    <span class="badge">Always read-modify-write</span>
+    <div>
+      CFG registers pack 8 pins each. Writing the whole register with <code>=</code> wipes
+      the seven other pins' settings. Unless you genuinely own every pin in the register
+      (see the Lab 4 examples below), the idiom is <strong>clear the slot, then OR in the value</strong>:
+      <pre style="margin: 8px 0 0;">*<span class="reg">GPIO_CFGHR</span>(<span class="reg">GPIO_B</span>) &amp;= ~(<span class="n">0xF</span> &lt;&lt; <span class="n">16</span>);   <span class="c">// clear PB12's nibble</span>
+*<span class="reg">GPIO_CFGHR</span>(<span class="reg">GPIO_B</span>) |=  (<span class="n">0x4</span> &lt;&lt; <span class="n">16</span>);   <span class="c">// floating input</span></pre>
+    </div>
+  </div>
+
+  <h2 id="read">INDR — reading a pin</h2>
+  <p>
+    <code>INDR</code> (offset 0x08) is read-only and 16 bits wide — bit <code>p</code> is the
+    live level of pin <code>p</code>. Writing to it does nothing. Test a pin with a mask:
+  </p>
+  <pre><span class="k">if</span> (*<span class="reg">GPIO_INDR</span>(<span class="reg">GPIO_B</span>) &amp; (<span class="n">1</span> &lt;&lt; <span class="n">12</span>)) {
+    <span class="c">/* PB12 is currently high */</span>
+}</pre>
+  <p>
+    A pin must be configured as an input (or AF) for <code>INDR</code> to track the external
+    signal meaningfully. The EXTI block also watches a pin through this same input path —
+    which is why an EXTI source must be an input, never an analog or output pin.
+  </p>
+
+  <h2 id="write">OUTDR, BSHR, BCR — driving a pin</h2>
+
+  <h3><code>OUTDR</code> — the output latch</h3>
+  <p>
+    When a pin is an <em>output</em>, its bit in <code>OUTDR</code> (offset 0x0C) is the level
+    it drives. Reading <code>OUTDR</code> returns the last value written, not the live pin.
+    There is a second job hidden here: when a pin is an <em>input with pull-up/pull-down</em>
+    (CNF&nbsp;<code>10</code>), its <code>OUTDR</code> bit selects the direction —
+    <strong>1 = pull-up, 0 = pull-down</strong>.
+  </p>
+
+  <h3><code>BSHR</code> and <code>BCR</code> — atomic, race-free bit twiddling</h3>
+  <p>
+    Doing <code>*OUTDR |= (1&lt;&lt;p)</code> is a read-modify-write: if an interrupt fires in
+    the middle and touches another pin, you can lose its change. The set/reset registers
+    avoid this. They are <strong>write-1-to-act</strong>; writing 0 to a bit does nothing,
+    so a plain assignment only ever touches the bits you set.
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">BSHR</span> — Bit Set / Reset (32-bit)</span>
+      <span class="addr">offset 0x10</span>
+    </div>
+    <div class="bf-row bits"><div class="s16">31 … 16</div><div class="s16">15 … 0</div></div>
+    <div class="bf-row values">
+      <div class="s16 hl">BR15 … BR0 — write 1 to <em>reset</em> (clear) pin</div>
+      <div class="s16 hl2">BS15 … BS0 — write 1 to <em>set</em> pin</div>
+    </div>
+    <div class="bf-legend">
+      <span>Write 16 bits → set only (the low half, the <code>BSR</code> alias).</span>
+      <span>Write 32 bits → set <em>and</em> reset in one access.</span>
+    </div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">BCR</span> — Bit Clear (16-bit)</span>
+      <span class="addr">offset 0x14</span>
+    </div>
+    <div class="bf-row bits"><div class="s16">31 … 16</div><div class="s16">15 … 0</div></div>
+    <div class="bf-row values">
+      <div class="s16 r">reserved</div>
+      <div class="s16 hl">BR15 … BR0 — write 1 to clear pin</div>
+    </div>
+  </div>
+
+  <div class="compare">
+    <div class="col bad">
+      <h5>Race-prone</h5>
+      <pre><span class="c">// read-modify-write on the latch</span>
+*<span class="reg">GPIO_OUTDR</span>(<span class="reg">GPIO_C</span>) |=  (<span class="n">1</span>&lt;&lt;<span class="n">4</span>); <span class="c">// PC4=1</span>
+*<span class="reg">GPIO_OUTDR</span>(<span class="reg">GPIO_C</span>) &amp;= ~(<span class="n">1</span>&lt;&lt;<span class="n">4</span>); <span class="c">// PC4=0</span></pre>
+    </div>
+    <div class="col good">
+      <h5>Atomic, idiomatic</h5>
+      <pre><span class="c">// single write, only this bit changes</span>
+*<span class="reg">GPIO_BSHR</span>(<span class="reg">GPIO_C</span>) = (<span class="n">1</span>&lt;&lt;<span class="n">4</span>);  <span class="c">// PC4=1 (set)</span>
+*<span class="reg">GPIO_BCR</span> (<span class="reg">GPIO_C</span>) = (<span class="n">1</span>&lt;&lt;<span class="n">4</span>);  <span class="c">// PC4=0 (clear)</span></pre>
+    </div>
+  </div>
+  <p class="dim">
+    Note: <code>BSHR</code> can set and clear in one 32-bit write — the low half sets, the
+    high half clears. If the same pin's set <em>and</em> reset bits are both 1, the set wins.
+  </p>
+
+  <h2 id="clock">The clock trap — a port does nothing until RCC enables it</h2>
+  <p>
+    This is the single most common "my perfectly correct GPIO code does nothing" bug, and a
+    favourite exam trap. A GPIO port is dead — reads return garbage, writes are ignored —
+    until its clock is switched on in the <code>RCC_APB2PCENR</code> register.
+  </p>
+
+  <div class="callout gotcha">
+    <span class="badge">Read this twice</span>
+    <div>
+      <p>
+        On MD307 the standard <code>dbg_clockinit()</code> turns on clocks for
+        <strong>GPIO A, GPIO D, GPIO E, AFIO, TIMER6, TIMER7 and USART1</strong> — and
+        <em>nothing else</em>. <strong>GPIO B and GPIO C are NOT clocked by default.</strong>
+      </p>
+      <p>
+        So the example-exam flip-flop question, which uses <strong>PB12</strong> and
+        <strong>PC4</strong>, technically needs you to enable those two port clocks before
+        any of the CFG writes will stick:
+      </p>
+      <pre style="margin: 8px 0 0;"><span class="c">// APB2 peripheral clock enable — turn on ports B and C (and AFIO for EXTI)</span>
+*<span class="reg">RCC_APB2PCENR</span> |= <span class="reg">IOPBEN</span> | <span class="reg">IOPCEN</span> | <span class="reg">AFIOEN</span>;
+<span class="c">//                  (1&lt;&lt;3)   (1&lt;&lt;4)    (1&lt;&lt;0)</span></pre>
+      <p style="margin-bottom:0;">
+        AFIO also lives on APB2 and is needed for the EXTI pin mux — it <em>is</em> enabled
+        by <code>dbg_clockinit</code>, but enable it yourself if you're not relying on dbg307.
+      </p>
+    </div>
+  </div>
+
+  <h2 id="helpers">8- and 16-bit access helpers</h2>
+  <p>
+    <code>INDR</code> and <code>OUTDR</code> can only be accessed 16 bits at a time. The lab
+    header provides convenience macros to treat the high and low bytes separately — handy
+    when, say, the low byte of a port is a keypad and the high byte is a bargraph:
+  </p>
+  <pre><span class="c">// from md307.h</span>
+<span class="k">#define</span> <span class="fn">GPIO_READ_HIGH</span>(x)   (((<span class="k">unsigned short</span>)*<span class="reg">GPIO_INDR</span>(x)) &gt;&gt; <span class="n">8</span>)
+<span class="k">#define</span> <span class="fn">GPIO_READ_LOW</span>(x)    (((<span class="k">unsigned short</span>)*<span class="reg">GPIO_INDR</span>(x)) &amp; <span class="n">0xFF</span>)
+<span class="k">#define</span> <span class="fn">GPIO_WRITE_LOW</span>(x,c)  (*<span class="reg">GPIO_OUTDR</span>(x) = (<span class="k">unsigned short</span>)((c) | (*<span class="reg">GPIO_OUTDR</span>(x) &amp; <span class="n">0xFF00</span>)))</pre>
+
+  <h2 id="examples">Worked examples from Lab 4</h2>
+  <p>
+    The Lab 4 keypad + bargraph init is a clean illustration of the CNF·MODE table. Because
+    Lab 4 owns the entire D port, it writes the CFG registers with a plain <code>=</code> —
+    every nibble is intentional.
+  </p>
+
+  <span class="pre-title">lib/gpio.c — init_gpio()</span>
+  <pre><span class="c">// PORTD[0:3] keypad columns — input with pull-up   (nibble 0x8)
+// PORTD[4:7] keypad rows    — open-drain out, 2 MHz (nibble 0x6)</span>
+<span class="reg">GPIOD</span>-&gt;CFGLR = <span class="n">0x66668888</span>;   <span class="c">// pin7..pin0:  6 6 6 6  8 8 8 8</span>
+<span class="reg">GPIOD</span>-&gt;BSR   = <span class="n">0xF</span> &lt;&lt; <span class="n">0</span>;     <span class="c">// cols input-pull = 1 → pull-UP</span>
+<span class="reg">GPIOD</span>-&gt;BCR   = <span class="n">0xF</span> &lt;&lt; <span class="n">4</span>;     <span class="c">// drive all rows low (active)</span>
+
+<span class="c">// PORTD[8:15] bargraph LEDs — push-pull out, 2 MHz (nibble 0x2)</span>
+<span class="reg">GPIOD</span>-&gt;CFGHR = <span class="n">0x22222222</span>;   <span class="c">// every high pin = 0x2</span>
+<span class="reg">GPIOD</span>-&gt;BCR   = <span class="n">0xFF</span> &lt;&lt; <span class="n">8</span>;    <span class="c">// all LEDs off</span></pre>
+
+  <div class="kv">
+    <div class="kv-row"><div class="k">0x8 nibble</div><div class="v">CNF <code>10</code> + MODE <code>00</code> → input with pull. The following <code>BSR = 0xF</code> writes 1s to those bits → pull-<em>up</em>.</div></div>
+    <div class="kv-row"><div class="k">0x6 nibble</div><div class="v">CNF <code>01</code> + MODE <code>10</code> → open-drain output at 2 MHz. Open-drain is right for keypad rows that share lines with column pull-ups.</div></div>
+    <div class="kv-row"><div class="k">0x2 nibble</div><div class="v">CNF <code>00</code> + MODE <code>10</code> → push-pull output at 2 MHz. Standard for driving an LED.</div></div>
+    <div class="kv-row"><div class="k"><code>BSR</code> vs <code>BCR</code></div><div class="v">Scanning the keypad, the driver pulses one row low with <code>BCR = 1&lt;&lt;(row+4)</code> and releases all rows with <code>BSR = 0xF&lt;&lt;4</code> — atomic, no read-modify-write.</div></div>
+  </div>
+
+  <h2 id="checklist">The configuration recipe</h2>
+  <ol class="steps">
+    <li>
+      <h3>Enable the port's clock</h3>
+      <p>Set the port's <code>IOPxEN</code> bit in <code>RCC_APB2PCENR</code>. Skip this and every later write is silently ignored. (A, D, E are already on under dbg307; B and C are not.)</p>
+    </li>
+    <li>
+      <h3>Pick the pin's function from the CNF·MODE table</h3>
+      <p>Input? Output push-pull or open-drain? Alternate function? Choose the 4-bit field value.</p>
+    </li>
+    <li>
+      <h3>Write the 4-bit slot with read-modify-write</h3>
+      <p><code>CFGLR</code> for pins 0–7, <code>CFGHR</code> for 8–15, slot at <code>(p%8)*4</code>. Clear with <code>&amp;= ~(0xF&lt;&lt;off)</code>, set with <code>|= (field&lt;&lt;off)</code>.</p>
+    </li>
+    <li>
+      <h3>Set the initial level / pull direction</h3>
+      <p>Output: drive it with <code>BSHR</code>/<code>BCR</code>. Input-with-pull: pick up/down via <code>OUTDR</code> (1 = up).</p>
+    </li>
+    <li>
+      <h3>Use it</h3>
+      <p>Read with <code>INDR &amp; (1&lt;&lt;p)</code>; drive with <code>BSHR</code>/<code>BCR</code> for race-free single-bit changes.</p>
+    </li>
+  </ol>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <p>Be able to answer instantly:</p>
+      <ul>
+        <li><em>Floating input field value?</em> — <code>0100</code> = 0x4 (CNF 01, MODE 00).</li>
+        <li><em>Push-pull output, 2 MHz?</em> — <code>0010</code> = 0x2 (CNF 00, MODE 10).</li>
+        <li><em>Where is PB12's config?</em> — <code>CFGHR</code>, slot at bit <code>(12%8)*4 = 16</code>.</li>
+        <li><em>How do I set PC4 high atomically?</em> — <code>*GPIO_BSHR(GPIO_C) = (1&lt;&lt;4);</code></li>
+        <li><em>Why does my PB/PC code do nothing?</em> — the port clock (<code>IOPBEN</code>/<code>IOPCEN</code>) isn't enabled.</li>
+        <li><em>Pull-up or pull-down on an input-with-pull pin?</em> — set by that pin's <code>OUTDR</code> bit (1 = up).</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sources">
+    <h4>Sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307, p.17 (GPIO)</span> — port base addresses; register map (CFGLR, CFGHR, INDR, OUTDR, BSHR, BCR, LCKR) and offsets; the full CNF·MODE function table; OUTDR's dual role (output level vs. pull direction); INDR read-only/16-bit; BSHR write-16-set / write-32 set+reset; BCR clear; LCKR lock sequence.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.2 (dbg307 functions)</span> — <code>dbg_clockinit</code> enables clocks for TIMER6, TIMER7, GPIO A, GPIO D, GPIO E, AFIO and USART1 only (hence B and C are off by default).</li>
+      <li><span class="src-tag">EDA488_lab4 / inc/md307.h</span> — <code>GPIO_A…GPIO_E</code> base addresses, <code>GPIO_CFGLR/CFGHR/INDR/OUTDR/BSHR/BSR/BCR/LCKR</code> accessor macros, the <code>GPIO_WCH_DEVICE</code> struct, the 8-/16-bit helper macros, and the <code>RCC_APB2PCENR</code> bit names (<code>IOPAEN…IOPEEN</code>, <code>AFIOEN</code>).</li>
+      <li><span class="src-tag">EDA488_lab4 / lib/gpio.c &amp; lib/keypad.c</span> — the <code>0x66668888</code> / <code>0x22222222</code> config values and the <code>BSR</code>/<code>BCR</code> scanning pattern.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: the requirement to enable a port's RCC clock <em>before</em> configuring it, the
+      "set wins over reset in BSHR" tie-break, and the framing of alternate-function pins are
+      general STM32/CH32-family behaviour drawn from training data — the Quick Guide lists the
+      RCC enable bits and the dbg307 clock setup but does not spell out the dependency in those
+      words. All register layouts, bit meanings and the CNF·MODE table are taken directly from
+      the Quick Guide.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="04-example-exti.html">Exam walkthrough</a>
+    <a class="next" href="06-usart.html">USART</a>
+  </div>
+
+</main>
+</body>
+</html>

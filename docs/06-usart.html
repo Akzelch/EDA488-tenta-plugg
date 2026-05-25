@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06 · USART — serial transmit/receive — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html" class="active">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">06 · Bytes in, bytes out</div>
+    <h1>USART — serial transmit &amp; receive</h1>
+    <p class="lede">
+      The USART turns a byte into a sequence of voltage edges on a wire and back again. For
+      the exam you need three things: how to set the baud rate, the two status flags that
+      gate polling (<code>TXE</code> and <code>RXNE</code>), and how to make it raise an
+      interrupt. Everything else is configuration you rarely touch.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#units">Eight units, one register block</a></li>
+      <li><a href="#map">The register map</a></li>
+      <li><a href="#statr">STATR — the flags you poll</a></li>
+      <li><a href="#datar">DATAR — the one register for both directions</a></li>
+      <li><a href="#brr">BRR — setting the baud rate</a></li>
+      <li><a href="#ctlr1">CTLR1 — enable, format, interrupt masks</a></li>
+      <li><a href="#ctlr23">CTLR2 / CTLR3 — stop bits and the rest</a></li>
+      <li><a href="#poll">Polling — transmit and receive</a></li>
+      <li><a href="#irq">Interrupt-driven receive</a></li>
+      <li><a href="#checklist">The setup recipe</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="units">Eight units, one register block</h2>
+  <p>
+    MD307 has three full <em>USART</em>s (synchronous capable) and five <em>UART</em>s
+    (async only). They share an identical register layout, so learn one and you know all
+    eight. <code>dbg307</code> already drives <strong>USART1</strong> at 115200 baud for the
+    <code>printf</code> console, so USART1 is the one you'll see most.
+  </p>
+
+  <table>
+    <thead><tr><th>Unit</th><th>Base</th><th>PFIC IRQ</th><th>Unit</th><th>Base</th><th>PFIC IRQ</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">USART1</td><td class="mono">0x40013800</td><td class="mono">53</td><td class="mono">UART5</td><td class="mono">0x40005000</td><td class="mono">69</td></tr>
+      <tr><td class="mono">USART2</td><td class="mono">0x40004400</td><td class="mono">54</td><td class="mono">UART6</td><td class="mono">0x40001800</td><td class="mono">87</td></tr>
+      <tr><td class="mono">USART3</td><td class="mono">0x40004800</td><td class="mono">55</td><td class="mono">UART7</td><td class="mono">0x40001C00</td><td class="mono">88</td></tr>
+      <tr><td class="mono">UART4</td><td class="mono">0x40004C00</td><td class="mono">68</td><td class="mono">UART8</td><td class="mono">0x40002000</td><td class="mono">89</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="map">The register map</h2>
+  <table>
+    <thead><tr><th>Offset</th><th>Register</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">0x00</td><td class="mono"><span class="reg">STATR</span></td><td>Status flags (TXE, RXNE, TC, errors). Reset value <code>0x00C0</code>.</td></tr>
+      <tr><td class="mono">0x04</td><td class="mono"><span class="reg">DATAR</span></td><td>Data — write to send (TDR), read to receive (RDR). Bits [8:0].</td></tr>
+      <tr><td class="mono">0x08</td><td class="mono"><span class="reg">BRR</span></td><td>Baud-rate divisor (mantissa + fraction).</td></tr>
+      <tr><td class="mono">0x0C</td><td class="mono"><span class="reg">CTLR1</span></td><td>Enable, word length, parity, TE/RE, interrupt enables.</td></tr>
+      <tr><td class="mono">0x10</td><td class="mono"><span class="reg">CTLR2</span></td><td>Stop bits, clock (sync mode), LIN, node address.</td></tr>
+      <tr><td class="mono">0x14</td><td class="mono"><span class="reg">CTLR3</span></td><td>Flow control, DMA, smartcard / IrDA / half-duplex, error interrupt.</td></tr>
+      <tr><td class="mono">0x18</td><td class="mono"><span class="reg">GPR</span></td><td>Guard time / prescaler (smartcard, IrDA).</td></tr>
+    </tbody>
+  </table>
+  <div class="callout note">
+    <span class="badge">Name aliases</span>
+    <div>
+      The Quick Guide prose sometimes uses the legacy STM32 names: <code>SR</code> = <code>STATR</code>,
+      <code>CR1/CR2/CR3</code> = <code>CTLR1/CTLR2/CTLR3</code>. They're the same registers.
+    </div>
+  </div>
+
+  <h2 id="statr">STATR — the flags you poll</h2>
+  <p>
+    The status register is bits [9:0]. Two of them carry every polling loop you'll write:
+    <strong>TXE</strong> (transmit register empty — OK to write the next byte) and
+    <strong>RXNE</strong> (receive register not empty — a byte arrived). The rest are
+    completion and error flags.
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">STATR</span> — status register</span>
+      <span class="addr">offset 0x00 · reset 0x00C0</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s22">31 … 10</div>
+      <div class="s1">9</div><div class="s1">8</div><div class="s1">7</div><div class="s1">6</div>
+      <div class="s1">5</div><div class="s1">4</div><div class="s1">3</div><div class="s1">2</div>
+      <div class="s1">1</div><div class="s1">0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s22 r">reserved</div>
+      <div class="s1">CTS</div><div class="s1">LBD</div>
+      <div class="s1 hl2">TXE</div><div class="s1">TC</div>
+      <div class="s1 hl2">RXNE</div><div class="s1">IDLE</div>
+      <div class="s1 hl5">ORE</div><div class="s1 hl5">NE</div>
+      <div class="s1 hl5">FE</div><div class="s1 hl5">PE</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>TXE</strong> bit 7 · <strong>RXNE</strong> bit 5 — the two you poll</span>
+      <span><strong>TC</strong> bit 6 transmission complete · errors: <strong>ORE/NE/FE/PE</strong> bits 3:0</span>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Bit</th><th>Flag</th><th>Meaning</th><th>How it clears</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">7</td><td><span class="bright">TXE</span></td><td>Transmit data register empty — the byte moved to the shift register, so you may load the next.</td><td>Write the next byte to <code>DATAR</code>.</td></tr>
+      <tr><td class="mono">6</td><td>TC</td><td>Transmission complete — the whole frame has left the shift register.</td><td>Read <code>STATR</code> then write <code>DATAR</code>, or write 0 to TC.</td></tr>
+      <tr><td class="mono">5</td><td><span class="bright">RXNE</span></td><td>Receive data register not empty — a new byte is waiting in <code>DATAR</code>.</td><td>Read <code>DATAR</code> (or write 0 to the bit).</td></tr>
+      <tr><td class="mono">4</td><td>IDLE</td><td>The line went idle (an empty frame detected).</td><td>Read <code>STATR</code> then <code>DATAR</code>.</td></tr>
+      <tr><td class="mono">3</td><td>ORE</td><td>Overrun — a new byte arrived before you read the previous one. It's lost.</td><td>Read <code>STATR</code> then <code>DATAR</code>.</td></tr>
+      <tr><td class="mono">2</td><td>NE</td><td>Noise detected on the received frame.</td><td>Read <code>STATR</code> then <code>DATAR</code>.</td></tr>
+      <tr><td class="mono">1</td><td>FE</td><td>Framing error — lost synchronisation.</td><td>Read <code>STATR</code> then <code>DATAR</code>.</td></tr>
+      <tr><td class="mono">0</td><td>PE</td><td>Parity error on the received byte.</td><td>Read <code>STATR</code> then <code>DATAR</code> (after RXNE is set).</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout tip">
+    <span class="badge">Why reset is 0x00C0</span>
+    <div>
+      <code>0x00C0</code> = bits 6 and 7 set = <code>TC</code> and <code>TXE</code>. That's
+      correct at reset: nothing is being transmitted, so the transmit path is "empty and
+      complete" and ready for the first byte.
+    </div>
+  </div>
+
+  <h2 id="datar">DATAR — the one register for both directions</h2>
+  <p>
+    <code>DATAR</code> is bits [8:0] (nine, because a frame can be 8 or 9 data bits). It is
+    physically <em>two</em> registers behind one address: writing it loads the transmit
+    data register (TDR); reading it returns the receive data register (RDR). With parity
+    enabled, the most-significant bit is the parity bit, not data.
+  </p>
+  <pre><span class="reg">USART1</span>-&gt;datar = c;              <span class="c">// send the byte c</span>
+<span class="k">unsigned char</span> r = <span class="reg">USART1</span>-&gt;datar; <span class="c">// receive a byte (also clears RXNE)</span></pre>
+
+  <h2 id="brr">BRR — setting the baud rate</h2>
+  <p>
+    The baud rate comes from dividing the peripheral clock by 16·USARTDIV, where USARTDIV is
+    a fixed-point number stored in <code>BRR</code>:
+  </p>
+
+  <div class="formula">
+    Baudrate =
+    <span class="frac">
+      <span class="num">f<sub>CK</sub></span>
+      <span class="den">16 · USARTDIV</span>
+    </span>
+    <span class="note">BRR[15:4] = DIV_Mantissa (integer part) · BRR[3:0] = DIV_Fraction (sixteenths)</span>
+  </div>
+
+  <p>
+    To hit a target baud rate, compute <code>USARTDIV = f<sub>CK</sub> / (16 · baud)</code>,
+    put the whole part in bits [15:4] and the sixteenths of the fractional part in [3:0].
+  </p>
+
+  <div class="callout note">
+    <span class="badge">Worked example</span>
+    <div>
+      Suppose the USART clock is <code>f<sub>CK</sub></code> and you want 115200 baud (the
+      console rate dbg307 uses). <code>USARTDIV = f<sub>CK</sub> / (16 · 115200)</code>.
+      Split the result: the integer part goes in <code>DIV_Mantissa</code>, and
+      <code>round(fraction · 16)</code> goes in <code>DIV_Fraction</code>. Concretely, if
+      USARTDIV came out as 39.0625, then mantissa = 39 and fraction = 0.0625·16 = 1, so
+      <code>BRR = (39 &lt;&lt; 4) | 1</code>. The exact mantissa depends on the configured
+      <code>f<sub>CK</sub></code>; the method is what the exam tests.
+    </div>
+  </div>
+
+  <h2 id="ctlr1">CTLR1 — enable, format, interrupt masks</h2>
+  <p>
+    This is the register you actually configure. The big switches: <code>UE</code> turns the
+    whole unit on; <code>TE</code>/<code>RE</code> enable the transmitter/receiver;
+    <code>M</code> picks 8 vs 9 data bits; <code>PCE</code>/<code>PS</code> handle parity.
+    The <code>*IE</code> bits are the interrupt enables.
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">CTLR1</span> — control register 1</span>
+      <span class="addr">offset 0x0C · reset 0x0000</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s18">31 … 14</div>
+      <div class="s1">13</div><div class="s1">12</div><div class="s1">11</div><div class="s1">10</div>
+      <div class="s1">9</div><div class="s1">8</div><div class="s1">7</div><div class="s1">6</div>
+      <div class="s1">5</div><div class="s1">4</div><div class="s1">3</div><div class="s1">2</div>
+      <div class="s1">1</div><div class="s1">0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s18 r">reserved</div>
+      <div class="s1 hl">UE</div><div class="s1 hl3">M</div><div class="s1">WK</div><div class="s1 hl3">PCE</div>
+      <div class="s1 hl3">PS</div><div class="s1 hl4">PEIE</div><div class="s1 hl4">TXEIE</div><div class="s1 hl4">TCIE</div>
+      <div class="s1 hl4">RXNEIE</div><div class="s1 hl4">IDLEIE</div><div class="s1 hl2">TE</div><div class="s1 hl2">RE</div>
+      <div class="s1">RWU</div><div class="s1">SBK</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>UE</strong> 13 enable · <strong>M</strong> 12 word length · <strong>TE</strong> 3 / <strong>RE</strong> 2</span>
+      <span>interrupt enables: <strong>RXNEIE</strong> 5 · <strong>TXEIE</strong> 7 · <strong>TCIE</strong> 6 · <strong>IDLEIE</strong> 4 · <strong>PEIE</strong> 8</span>
+    </div>
+  </div>
+
+  <div class="kv">
+    <div class="kv-row"><div class="k">UE (13)</div><div class="v">USART enable — the master switch. 1 = on.</div></div>
+    <div class="kv-row"><div class="k">M (12)</div><div class="v">Word length. 0 = 1 start / 8 data / 1 stop; 1 = 9 data bits.</div></div>
+    <div class="kv-row"><div class="k">PCE (10), PS (9)</div><div class="v">Parity enable; parity select (0 = even, 1 = odd). The parity bit occupies the MSB of the frame.</div></div>
+    <div class="kv-row"><div class="k">TE (3), RE (2)</div><div class="v">Transmitter / receiver enable. You usually want both for a console.</div></div>
+    <div class="kv-row"><div class="k">RXNEIE (5)</div><div class="v">Raise a USART interrupt when <code>RXNE = 1</code> (or <code>ORE = 1</code>). This is how you receive without busy-waiting.</div></div>
+    <div class="kv-row"><div class="k">TXEIE (7), TCIE (6)</div><div class="v">Interrupt on transmit-empty / transmission-complete. Used for interrupt-driven sending.</div></div>
+  </div>
+
+  <h2 id="ctlr23">CTLR2 / CTLR3 — stop bits and the rest</h2>
+  <p>
+    You rarely touch these for a plain console, but two fields come up: stop bits in
+    <code>CTLR2</code>, and the error-interrupt enable in <code>CTLR3</code>.
+  </p>
+  <table>
+    <thead><tr><th>Register · bits</th><th>Field</th><th>Values</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">CTLR2 [13:12]</td><td>STOP</td><td><code>00</code> = 1 stop · <code>01</code> = 0.5 · <code>10</code> = 2 · <code>11</code> = 1.5</td></tr>
+      <tr><td class="mono">CTLR2 [14]</td><td>LINEN</td><td>LIN mode enable</td></tr>
+      <tr><td class="mono">CTLR2 [11:8]</td><td>CLKEN/CPOL/CPHA/LBCL</td><td>Synchronous-clock options (the "S" in USART)</td></tr>
+      <tr><td class="mono">CTLR3 [0]</td><td>EIE</td><td>Error interrupt enable — fires on FE/ORE/NE when DMA reception is on</td></tr>
+      <tr><td class="mono">CTLR3 [9:8]</td><td>CTSE/RTSE</td><td>Hardware flow control (not on UART4/UART5)</td></tr>
+      <tr><td class="mono">CTLR3 [7:6]</td><td>DMAT/DMAR</td><td>DMA enable for transmit / receive</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="poll">Polling — transmit and receive</h2>
+  <p>
+    Polling is exactly what <code>dbg307</code> does for the console (<code>dbg_outchar</code>
+    and <code>dbg_tstchar</code>). Spin on the relevant status flag, then touch
+    <code>DATAR</code>.
+  </p>
+
+  <span class="pre-title">Blocking send</span>
+  <pre><span class="k">void</span> <span class="fn">usart_putc</span>(<span class="k">char</span> c) {
+    <span class="c">/* wait until the transmit register is free */</span>
+    <span class="k">while</span> (!(<span class="reg">USART1</span>-&gt;statr &amp; <span class="reg">UST_TXE</span>))
+        ;
+    <span class="reg">USART1</span>-&gt;datar = (<span class="k">unsigned char</span>)c;   <span class="c">// writing DATAR clears TXE</span>
+}</pre>
+
+  <span class="pre-title">Non-blocking receive (mirrors dbg_tstchar)</span>
+  <pre><span class="c">/* return the received byte, or 0 if nothing has arrived */</span>
+<span class="k">unsigned char</span> <span class="fn">usart_tstc</span>(<span class="k">void</span>) {
+    <span class="k">if</span> (<span class="reg">USART1</span>-&gt;statr &amp; <span class="reg">UST_RXNE</span>)
+        <span class="k">return</span> (<span class="k">unsigned char</span>)<span class="reg">USART1</span>-&gt;datar;  <span class="c">// reading DATAR clears RXNE</span>
+    <span class="k">return</span> <span class="n">0</span>;
+}</pre>
+
+  <div class="callout warn">
+    <span class="badge">Send vs. complete</span>
+    <div>
+      Poll <code>TXE</code> when you just want to queue the next byte (fastest throughput).
+      Poll <code>TC</code> only when you must know the line is fully drained — e.g. before
+      switching a half-duplex transceiver direction or powering down.
+    </div>
+  </div>
+
+  <h2 id="irq">Interrupt-driven receive</h2>
+  <p>
+    To receive without burning the CPU on a spin loop, enable <code>RXNEIE</code> and the
+    USART's PFIC IRQ. The same three-layer rule from the interrupt chapter applies:
+    peripheral mask (<code>RXNEIE</code>) → PFIC enable → core <code>mstatus.MIE</code>.
+  </p>
+
+  <span class="pre-title">Enable RX interrupt on USART1 (IRQ 53)</span>
+  <pre><span class="c">/* peripheral layer: unmask RXNE interrupt, enable RX + the unit */</span>
+<span class="reg">USART1</span>-&gt;ctlr1 |= <span class="reg">UST_RXNEIE</span> | <span class="reg">UST_RE</span> | <span class="reg">UST_UE</span>;
+
+<span class="c">/* controller layer: USART1 = IRQ 53 → IENR(53) bit 53%32 = 21 */</span>
+*<span class="fn">PFIC_IENR</span>(<span class="reg">USART1_IRQ</span>) = <span class="fn">PFIC_IRQ_BPOS</span>(<span class="reg">USART1_IRQ</span>);  <span class="c">// IENR2 bit 21</span>
+
+<span class="c">/* core layer: set mstatus.MIE once, after all init */</span>
+<span class="k">asm volatile</span>(<span class="s">"csrsi mstatus, 8"</span>);</pre>
+
+  <span class="pre-title">The handler</span>
+  <pre><span class="k">void</span> __attribute__((interrupt)) <span class="fn">USART1_handler</span>(<span class="k">void</span>) {
+    <span class="k">if</span> (<span class="reg">USART1</span>-&gt;statr &amp; <span class="reg">UST_RXNE</span>) {
+        <span class="k">unsigned char</span> c = <span class="reg">USART1</span>-&gt;datar;  <span class="c">// reading DATAR clears RXNE — the ack</span>
+        <span class="c">/* stash c in a ring buffer, set a flag, … */</span>
+    }
+}</pre>
+
+  <div class="callout gotcha">
+    <span class="badge">How you ack a USART interrupt</span>
+    <div>
+      Unlike EXTI (where you write 1 to a pending flag), the USART receive interrupt is
+      acknowledged simply by <strong>reading <code>DATAR</code></strong> — that clears
+      <code>RXNE</code>. Forget it and the handler re-enters forever. Error flags
+      (<code>ORE</code>, <code>FE</code>, …) clear on the read-<code>STATR</code>-then-read-<code>DATAR</code>
+      sequence.
+    </div>
+  </div>
+
+  <h2 id="checklist">The setup recipe</h2>
+  <ol class="steps">
+    <li>
+      <h3>Enable the clock &amp; pins</h3>
+      <p>Turn on the USART's RCC clock, and configure its TX pin as alternate-function push-pull and its RX pin as input. (USART1 is already set up by dbg307.)</p>
+    </li>
+    <li>
+      <h3>Set the baud rate</h3>
+      <p>Compute <code>USARTDIV = f<sub>CK</sub>/(16·baud)</code>, write mantissa to <code>BRR[15:4]</code> and fraction to <code>BRR[3:0]</code>.</p>
+    </li>
+    <li>
+      <h3>Choose the frame format</h3>
+      <p><code>CTLR1.M</code> for 8/9 bits, <code>CTLR2.STOP</code> for stop bits, <code>CTLR1.PCE/PS</code> for parity. Defaults (8N1) need no parity bits.</p>
+    </li>
+    <li>
+      <h3>Enable transmitter / receiver</h3>
+      <p>Set <code>TE</code> and/or <code>RE</code>, then <code>UE</code> to switch the unit on.</p>
+    </li>
+    <li>
+      <h3>Poll or interrupt</h3>
+      <p>Poll <code>TXE</code>/<code>RXNE</code>, or set <code>RXNEIE</code> + the PFIC IRQ + <code>mstatus.MIE</code> and handle it in an ISR.</p>
+    </li>
+  </ol>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <ul>
+        <li><em>Which flag says "OK to send the next byte"?</em> — <code>TXE</code> (STATR bit 7).</li>
+        <li><em>Which says "a byte arrived"?</em> — <code>RXNE</code> (STATR bit 5).</li>
+        <li><em>How do I clear RXNE?</em> — read <code>DATAR</code>.</li>
+        <li><em>Baud-rate formula?</em> — <code>baud = f<sub>CK</sub> / (16·USARTDIV)</code>, USARTDIV in <code>BRR</code>.</li>
+        <li><em>Three layers to enable RX interrupt?</em> — <code>RXNEIE</code> → PFIC <code>IENR</code> (USART1 = IRQ 53) → <code>mstatus.MIE</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sources">
+    <h4>Sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307, p.19–21 (USART)</span> — unit base addresses; STATR bit definitions (CTS, LBD, TXE, TC, RXNE, IDLE, ORE, NE, FE, PE) and reset value 0x00C0; DATAR [8:0] TDR/RDR dual function; BRR baud formula and DIV_Mantissa/DIV_Fraction split; CTLR1 bits (UE, M, WAKE, PCE, PS, PEIE, TXEIE, TCIE, RXNEIE, IDLEIE, TE, RE, RWU, SBK); CTLR2 STOP/LINEN/clock bits; CTLR3 EIE/CTSE/RTSE/DMAT/DMAR.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.2 (dbg307 functions)</span> — <code>dbg_portinit</code> sets up USART1 at 115200 baud for polling; <code>dbg_outchar</code>/<code>dbg_tstchar</code> are the polling send/test primitives this page mirrors.</li>
+      <li><span class="src-tag">EDA488_lab4 / inc/md307.h</span> — unit base addresses and <code>USART_WCH_DEVICE</code> struct (statr/datar/brr/ctlr1-3/gpr), the <code>UST_*</code> bit macros, the USART/UART IRQ numbers, and the <code>PFIC_IENR(x)</code> / <code>PFIC_IRQ_BPOS(x)</code> macros used in the interrupt example.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: the BRR worked example numbers (USARTDIV = 39.0625 etc.) are an illustrative
+      calculation from training data — the Quick Guide gives the formula and field split but not
+      a numeric example, and the exact mantissa depends on the configured peripheral clock. The
+      polling and interrupt-handler code shapes are conventional patterns built on the registers
+      and macros above. All register layouts and bit meanings are from the Quick Guide.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="05-gpio.html">GPIO</a>
+    <a class="next" href="07-systick.html">SysTick</a>
+  </div>
+
+</main>
+</body>
+</html>

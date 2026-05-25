@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 · SysTick — the system counter — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html" class="active">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">07 · The clock that measures time</div>
+    <h1>SysTick — the system counter</h1>
+    <p class="lede">
+      SysTick is a 64-bit counter wired straight to the core. It's the simplest way to
+      measure a delay or to get a periodic interrupt, and it's the one timer the exam expects
+      you to drive by hand. Get the counting direction, the compare value, and the clock
+      source right and everything else falls out.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#what">What SysTick is</a></li>
+      <li><a href="#map">The register map</a></li>
+      <li><a href="#ctlr">STK_CTLR — every control bit</a></li>
+      <li><a href="#sr">STK_SR — the one flag</a></li>
+      <li><a href="#cntcmp">CNT &amp; CMP — the 64-bit pair</a></li>
+      <li><a href="#updown">Up vs down, and "final value"</a></li>
+      <li><a href="#clock">Clock source &amp; tick maths</a></li>
+      <li><a href="#oneshot">One-shot vs periodic</a></li>
+      <li><a href="#poll">Polling — a precise delay</a></li>
+      <li><a href="#irq">Interrupt-driven — a periodic tick</a></li>
+      <li><a href="#checklist">The recipe</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="what">What SysTick is</h2>
+  <p>
+    SysTick (the Quick Guide calls it <em class="term">räknarkrets SYSTICK</em>) is a free-running
+    counter living in the core's private address space at <code>0xE000F000</code>. It counts
+    clock pulses; when its count reaches a <em>final value</em> you set, it raises a flag and
+    — if you ask it to — an interrupt on <strong>vector 12</strong>.
+  </p>
+  <p>
+    The counter and its compare target are each <strong>64 bits</strong>, split into a low
+    and a high 32-bit register because the bus is 32 bits wide. In C the lab header exposes
+    both views: a 64-bit <code>CNT</code>/<code>CMP</code> and the separate
+    <code>CNTL</code>/<code>CNTH</code>, <code>CMPLR</code>/<code>CMPHR</code> halves.
+  </p>
+
+  <div class="callout note">
+    <span class="badge">Two ways to use it</span>
+    <div>
+      <ul>
+        <li><span class="bright">Polling</span> — start it, then spin until the status flag says the count is reached. Exact, blocking, no interrupt needed. This is what Lab 3 does.</li>
+        <li><span class="bright">Interrupt</span> — enable the tick interrupt and let your handler run every period. Non-blocking; the basis of a software clock or scheduler.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="map">The register map</h2>
+  <p>Six 32-bit registers, contiguous from <code>0xE000F000</code>:</p>
+
+  <table>
+    <thead><tr><th>Address</th><th>Register</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">0xE000F000</td><td class="mono"><span class="reg">STK_CTLR</span></td><td>Control — enable, mode, clock source, interrupt enable.</td></tr>
+      <tr><td class="mono">0xE000F004</td><td class="mono"><span class="reg">STK_SR</span></td><td>Status — the compare flag (CNTIF).</td></tr>
+      <tr><td class="mono">0xE000F008</td><td class="mono"><span class="reg">STK_CNTL</span></td><td>Counter, low 32 bits.</td></tr>
+      <tr><td class="mono">0xE000F00C</td><td class="mono"><span class="reg">STK_CNTH</span></td><td>Counter, high 32 bits.</td></tr>
+      <tr><td class="mono">0xE000F010</td><td class="mono"><span class="reg">STK_CMPLR</span></td><td>Compare value, low 32 bits.</td></tr>
+      <tr><td class="mono">0xE000F014</td><td class="mono"><span class="reg">STK_CMPHR</span></td><td>Compare value, high 32 bits.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="ctlr">STK_CTLR — every control bit</h2>
+  <p>
+    Five bits do all the work, plus a software-interrupt flag at the top. Read each one as a
+    yes/no switch:
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">STK_CTLR</span> — control register</span>
+      <span class="addr">0xE000F000</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s1">31</div>
+      <div class="s25">30 … 6</div>
+      <div class="s1">5</div><div class="s1">4</div><div class="s1">3</div>
+      <div class="s1">2</div><div class="s1">1</div><div class="s1">0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s1 hl3">SWIE</div>
+      <div class="s25 r">reserved</div>
+      <div class="s1 hl">INIT</div><div class="s1 hl">MODE</div><div class="s1 hl">STRE</div>
+      <div class="s1 hl2">STCLK</div><div class="s1 hl4">STIE</div><div class="s1 used">STE</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>STE</strong> 0 enable · <strong>STIE</strong> 1 interrupt · <strong>STCLK</strong> 2 clock src</span>
+      <span><strong>STRE</strong> 3 reload · <strong>MODE</strong> 4 direction · <strong>INIT</strong> 5 load · <strong>SWIE</strong> 31 sw-int</span>
+    </div>
+  </div>
+
+  <div class="kv">
+    <div class="kv-row">
+      <div class="k">STE (0)</div>
+      <div class="v">Timer Enable. <code>1</code> = the counter is clocked and counts; <code>0</code> = the clock doesn't affect it (frozen).</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">STIE (1)</div>
+      <div class="v">Timer Interrupt Enable. <code>1</code> = generate an interrupt when the final value is reached; <code>0</code> = no interrupt (you poll <code>STK_SR</code> instead).</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">STCLK (2)</div>
+      <div class="v">Clock source. <code>1</code> = system clock (up to 144 MHz on MD307); <code>0</code> = system clock ÷ 8.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">STRE (3)</div>
+      <div class="v">Reload Enable. <code>1</code> = on reaching the final value, automatically reload (periodic); <code>0</code> = keep counting past it (one-shot, free-running).</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">MODE (4)</div>
+      <div class="v">Count direction. <code>0</code> = count <em>up</em>, final value is <code>CMP</code>; <code>1</code> = count <em>down</em>, final value is 0.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">INIT (5)</div>
+      <div class="v">Load the counter now. With MODE 0 (up) it zeroes <code>CNT</code>; with MODE 1 (down) it loads <code>CNT</code> from <code>CMP</code>. Use it to (re)start cleanly.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">SWIE (31)</div>
+      <div class="v">Software Interrupt Flag Enable — fires the software interrupt by writing 1, cleared by writing 0. Belongs to the exception chapter, not ordinary timing.</div>
+    </div>
+  </div>
+
+  <h2 id="sr">STK_SR — the one flag</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">STK_SR</span> — status register</span>
+      <span class="addr">0xE000F004</span>
+    </div>
+    <div class="bf-row bits"><div class="s24">31 … 1</div><div class="s8">0</div></div>
+    <div class="bf-row values"><div class="s24 r">reserved</div><div class="s8 hl2">CNTIF — count compare flag (write 0 to clear)</div></div>
+    <div class="bf-legend">
+      <span><strong>1</strong> = the counter has reached its final value · <strong>0</strong> = not yet</span>
+      <span>Clear by writing <strong>0</strong>. Writing 1 is ignored (W0).</span>
+    </div>
+  </div>
+
+  <p>
+    <code>CNTIF</code> is what a polling loop waits on. The clear semantics are the opposite
+    of EXTI's "write 1 to clear" — here you <strong>write 0</strong>, and a write of 1 does
+    nothing. The lab idiom is just <code>STK-&gt;SR = 0;</code> before each measurement.
+  </p>
+
+  <h2 id="cntcmp">CNT &amp; CMP — the 64-bit pair</h2>
+  <p>
+    <code>CNT</code> (CNTH:CNTL) is the live count, read-only in practice; <code>CMP</code>
+    (CMPHR:CMPLR) is the final-value target you set. Because the lab struct overlays a 64-bit
+    field on the two halves, you can write the whole thing at once:
+  </p>
+  <pre><span class="reg">STK</span>-&gt;CNT = <span class="n">0</span>;            <span class="c">// clear the counter (both halves)</span>
+<span class="reg">STK</span>-&gt;CMP = <span class="n">14400000</span>;     <span class="c">// final value = 14.4M pulses</span></pre>
+  <p>
+    For almost every exam-scale delay the high halves stay 0 — a 32-bit count already reaches
+    ~30 s at 144 MHz — so you mostly deal with <code>CNTL</code>/<code>CMPLR</code>.
+  </p>
+
+  <h2 id="updown">Up vs down, and "final value"</h2>
+  <p>The MODE bit flips the entire meaning of "done":</p>
+  <div class="compare">
+    <div class="col good">
+      <h5>MODE = 0 — count up</h5>
+      <p>Counter starts at 0, counts toward <code>CMP</code>. <strong>Final value = CMP.</strong> <code>CNTIF</code> sets when <code>CNT == CMP</code>. <code>INIT</code> zeroes the counter.</p>
+    </div>
+    <div class="col good">
+      <h5>MODE = 1 — count down</h5>
+      <p>Counter starts at <code>CMP</code>, counts toward 0. <strong>Final value = 0.</strong> <code>CNTIF</code> sets when it hits 0. <code>INIT</code> reloads the counter from <code>CMP</code>.</p>
+    </div>
+  </div>
+  <p>
+    Either direction measures the same interval — <code>CMP + 1</code> pulses — so pick
+    whichever feels clearer. The Lab 3 example counts <em>up</em>.
+  </p>
+
+  <h2 id="clock">Clock source &amp; tick maths</h2>
+  <p>
+    With <code>STCLK = 1</code> the counter ticks at the system clock. On MD307 under
+    <code>dbg307</code> that's <strong>144 MHz</strong> — one tick every ≈ 6.94 ns. With
+    <code>STCLK = 0</code> it's 144 MHz ÷ 8 = 18 MHz. So the compare value for a wall-clock
+    duration <code>T</code> is:
+  </p>
+
+  <div class="formula">
+    CMP =
+    <span class="frac">
+      <span class="num">T</span>
+      <span class="den">1 / f<sub>CLK</sub></span>
+    </span>
+    = T · f<sub>CLK</sub>
+    <span class="note">at f<sub>CLK</sub> = 144 MHz:  1 ms → 144 000 · 1 s → 144 000 000 · 0.1 s → 14 400 000</span>
+  </div>
+
+  <table>
+    <thead><tr><th>Duration</th><th>CMP at 144 MHz (STCLK = 1)</th><th>CMP at 18 MHz (STCLK = 0)</th></tr></thead>
+    <tbody>
+      <tr><td>1 µs</td><td class="mono">144</td><td class="mono">18</td></tr>
+      <tr><td>1 ms</td><td class="mono">144 000</td><td class="mono">18 000</td></tr>
+      <tr><td>100 ms</td><td class="mono">14 400 000</td><td class="mono">1 800 000</td></tr>
+      <tr><td>1 s</td><td class="mono">144 000 000</td><td class="mono">18 000 000</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout tip">
+    <span class="badge">Where 144 MHz comes from</span>
+    <div>
+      <code>dbg_clockinit()</code> configures the PLL for a 144 MHz system clock. If a question
+      runs without dbg307, or sets a different PLL, recompute — the formula is the same, only
+      <code>f<sub>CLK</sub></code> changes.
+    </div>
+  </div>
+
+  <h2 id="oneshot">One-shot vs periodic</h2>
+  <p>The STRE (reload) bit decides what happens <em>after</em> the final value:</p>
+  <div class="kv">
+    <div class="kv-row"><div class="k">STRE = 0</div><div class="v">One-shot. The counter keeps running past the final value (it just wraps); <code>CNTIF</code> sets once. Good for a single measured delay where you re-arm by hand.</div></div>
+    <div class="kv-row"><div class="k">STRE = 1</div><div class="v">Periodic. On reaching the final value the counter auto-reloads (to 0 if up-counting, to CMP if down) and runs again. Combined with STIE this gives a steady tick.</div></div>
+  </div>
+
+  <h2 id="poll">Polling — a precise delay</h2>
+  <p>
+    This is the exact pattern from Lab 3's blink loop, annotated. It up-counts to a compare
+    value at the full 144 MHz and spins until the flag sets — a clean, interrupt-free delay.
+  </p>
+
+  <span class="pre-title">lab3_2 — measured delay by polling</span>
+  <pre><span class="reg">systick</span>-&gt;CTLR = <span class="n">0</span>;          <span class="c">// disable &amp; clear all config first</span>
+<span class="reg">systick</span>-&gt;CNT  = <span class="n">0</span>;          <span class="c">// clear the current count</span>
+<span class="reg">systick</span>-&gt;CMP  = <span class="n">14400000</span>;   <span class="c">// final value → 14.4M / 144MHz = 0.1 s</span>
+<span class="reg">systick</span>-&gt;SR   = <span class="n">0</span>;          <span class="c">// clear the compare flag (write 0)</span>
+<span class="reg">systick</span>-&gt;CTLR = <span class="n">0b100101</span>;   <span class="c">// STE(0) | STCLK(2) | INIT(5)</span>
+<span class="k">while</span> (<span class="reg">systick</span>-&gt;SR == <span class="n">0</span>)   <span class="c">// wait until CNTIF goes to 1</span>
+    ;</pre>
+
+  <div class="callout note">
+    <span class="badge">Decoding 0b100101</span>
+    <div>
+      <code>0b100101</code> sets bits 0, 2 and 5:
+      <ul>
+        <li><strong>STE</strong> (0) — start counting.</li>
+        <li><strong>STCLK</strong> (2) — clock at the full 144 MHz.</li>
+        <li><strong>INIT</strong> (5) — load the counter cleanly at start.</li>
+      </ul>
+      MODE (4) is 0 → up-count to <code>CMP</code>. STRE (3) is 0 → one-shot. STIE (1) is 0 →
+      no interrupt, we poll. Exactly what a one-shot measured delay needs.
+    </div>
+  </div>
+
+  <p>Wrapped as a reusable function, with the clock as a named constant:</p>
+  <pre><span class="k">#define</span> <span class="reg">SYSCLK_HZ</span>  <span class="n">144000000u</span>
+
+<span class="k">void</span> <span class="fn">delay_ms</span>(<span class="k">unsigned</span> ms) {
+    <span class="reg">STK</span>-&gt;CTLR = <span class="n">0</span>;
+    <span class="reg">STK</span>-&gt;CNT  = <span class="n">0</span>;
+    <span class="reg">STK</span>-&gt;CMP  = (<span class="k">unsigned long long</span>)ms * (<span class="reg">SYSCLK_HZ</span> / <span class="n">1000u</span>);
+    <span class="reg">STK</span>-&gt;SR   = <span class="n">0</span>;
+    <span class="reg">STK</span>-&gt;CTLR = <span class="reg">STK_B_EN</span> | <span class="reg">STK_B_CLK</span> | <span class="reg">STK_B_INIT</span>;  <span class="c">// (1&lt;&lt;0)|(1&lt;&lt;2)|(1&lt;&lt;5)</span>
+    <span class="k">while</span> (!(<span class="reg">STK</span>-&gt;SR &amp; <span class="n">1</span>))
+        ;
+}</pre>
+
+  <div class="callout warn">
+    <span class="badge">dbg307 already has one</span>
+    <div>
+      <code>dbg_delay_ms()</code> exists in the debug library, but it uses <strong>TIMER7</strong>,
+      not SysTick — so rolling your own SysTick delay won't collide with it. (See the
+      <a href="08-timer.html">Timer page</a>.)
+    </div>
+  </div>
+
+  <h2 id="irq">Interrupt-driven — a periodic tick</h2>
+  <p>
+    For a heartbeat that runs without blocking, make the counter periodic
+    (<code>STRE = 1</code>), enable its interrupt (<code>STIE = 1</code>), install a handler,
+    and switch on global interrupts. SysTick is exception <strong>vector 12</strong>, so under
+    the default WCH vector mode (MODE 3) its handler address goes into vector-table slot 12.
+  </p>
+
+  <span class="pre-title">Arm a 1 ms periodic SysTick interrupt</span>
+  <pre><span class="c">/* 1) install the handler into the vector table (mtvec mode 3) */</span>
+*<span class="fn">IRQVEC</span>(<span class="reg">SYSTICK_IRQ</span>) = <span class="fn">systick_handler</span>;   <span class="c">// SYSTICK_IRQ = 12</span>
+
+<span class="c">/* 2) program a 1 ms period and load it */</span>
+<span class="reg">STK</span>-&gt;CTLR = <span class="n">0</span>;
+<span class="reg">STK</span>-&gt;CNT  = <span class="n">0</span>;
+<span class="reg">STK</span>-&gt;CMP  = <span class="reg">SYSCLK_HZ</span> / <span class="n">1000u</span>;          <span class="c">// 144000 pulses = 1 ms</span>
+<span class="reg">STK</span>-&gt;SR   = <span class="n">0</span>;
+
+<span class="c">/* 3) enable: count + 144MHz + auto-reload + interrupt + load */</span>
+<span class="reg">STK</span>-&gt;CTLR = <span class="reg">STK_B_EN</span> | <span class="reg">STK_B_CLK</span> | <span class="reg">STK_B_RE</span>
+         | <span class="reg">STK_B_IE</span> | <span class="reg">STK_B_INIT</span>;          <span class="c">// STRE + STIE set</span>
+
+<span class="c">/* 4) global interrupt enable on the core */</span>
+<span class="k">asm volatile</span>(<span class="s">"csrsi mstatus, 8"</span>);            <span class="c">// mstatus.MIE = 1</span></pre>
+
+  <span class="pre-title">The handler</span>
+  <pre><span class="k">volatile unsigned</span> ms_ticks = <span class="n">0</span>;
+
+<span class="k">void</span> __attribute__((interrupt)) <span class="fn">systick_handler</span>(<span class="k">void</span>) {
+    ms_ticks++;                 <span class="c">// one tick every 1 ms</span>
+    <span class="reg">STK</span>-&gt;SR = <span class="n">0</span>;               <span class="c">// ack — clear CNTIF by writing 0</span>
+}</pre>
+
+  <div class="callout gotcha">
+    <span class="badge">Two clear conventions, don't mix them</span>
+    <div>
+      SysTick's <code>CNTIF</code> is <strong>write-0-to-clear</strong> (<code>STK-&gt;SR = 0</code>).
+      EXTI's pending bit is <strong>write-1-to-clear</strong>. They're opposite — clearing the
+      wrong way leaves the flag set and the interrupt re-fires immediately.
+    </div>
+  </div>
+
+  <div class="callout note">
+    <span class="badge">A fixed-priority core exception</span>
+    <div>
+      SysTick (vector 12) is one of the low, <em>fixed</em>-priority core exceptions in the
+      Quick Guide's vector table — unlike peripheral IRQs you don't program a PFIC priority
+      for it. Arming it is the peripheral switch (<code>STIE</code>) plus the global core
+      switch (<code>mstatus.MIE</code>), with the handler reachable through the vector table.
+    </div>
+  </div>
+
+  <h2 id="checklist">The recipe</h2>
+  <ol class="steps">
+    <li><h3>Stop and clear</h3><p><code>CTLR = 0</code>, <code>CNT = 0</code>, <code>SR = 0</code> — start from a known state.</p></li>
+    <li><h3>Set the final value</h3><p><code>CMP = duration · f<sub>CLK</sub></code> (144 000 per ms at 144 MHz).</p></li>
+    <li><h3>Choose direction &amp; reload</h3><p>MODE for up/down, STRE for one-shot vs periodic.</p></li>
+    <li><h3>Pick polling or interrupt</h3><p>Leave STIE = 0 and spin on <code>SR</code>, or set STIE + install vector 12 + <code>mstatus.MIE</code>.</p></li>
+    <li><h3>Enable</h3><p>Set STE (and STCLK for full clock, INIT to load). Counting begins.</p></li>
+  </ol>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <ul>
+        <li><em>CMP for a 1 ms tick at 144 MHz?</em> — 144 000.</li>
+        <li><em>Up-count final value?</em> — <code>CMP</code> (MODE 0). Down-count? — 0 (MODE 1).</li>
+        <li><em>How do you clear CNTIF?</em> — write <strong>0</strong> to <code>STK_SR</code> (opposite of EXTI).</li>
+        <li><em>STCLK = 0 means?</em> — clock is system ÷ 8 (18 MHz).</li>
+        <li><em>Which bits arm a periodic interrupt?</em> — STE + STCLK + STRE + STIE (+ INIT), and <code>mstatus.MIE</code>.</li>
+        <li><em>SysTick's vector number?</em> — 12.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sources">
+    <h4>Sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307, p.16 (Räknarkrets SYSTICK)</span> — register map and addresses (STK_CTLR/SR/CNTL/CNTH/CMPLR/CMPHR); every CTLR bit (SWIE 31, INIT 5, MODE 4, STRE 3, STCLK 2, STIE 1, STE 0) with its exact meaning; STCLK = system clock (max 144 MHz) vs ÷8; MODE up/down and the matching final value; INIT load behaviour; SR.CNTIF semantics and its write-0-to-clear (W0) rule.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.14 + p.11 (vector table / mcause)</span> — SysTick is exception/vector 12 with fixed priority.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.2</span> — <code>dbg_clockinit</code> sets up the 144 MHz system clock; <code>dbg_delay_ms</code> uses TIMER7 (so a hand-rolled SysTick delay won't clash).</li>
+      <li><span class="src-tag">EDA488_lab4 / inc/md307.h</span> — <code>STK_*</code> register macros, the <code>SYSTICK_WCH_DEVICE</code> struct, the <code>STK_B_*</code> bit macros (EN/IE/CLK/RE/CM/INIT/SWIE), <code>SYSTICK_IRQ = 12</code>, and the <code>IRQVEC(x)</code> vector-table macro for mode-3 handler installation.</li>
+      <li><span class="src-tag">lab3_2 / src/assignment.c</span> — the polling delay (<code>CTLR = 0b100101</code>, <code>CMP = 14400000</code>, <code>while(SR==0)</code>) reproduced and annotated here.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: the tick-maths table, the <code>delay_ms</code> wrapper and the interrupt-driven
+      example are built from the registers and macros above; the provided labs only demonstrate
+      <em>polled</em> SysTick, so the interrupt flow (handler install + STIE + <code>mstatus.MIE</code>)
+      is assembled from the SysTick bit definitions and the interrupt chapter rather than copied
+      from an in-repo example. The 144 MHz figure is from the Quick Guide's dbg307 description.
+      All register layouts and bit meanings are from the Quick Guide.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="06-usart.html">USART</a>
+    <a class="next" href="08-timer.html">TIMER6/7</a>
+  </div>
+
+</main>
+</body>
+</html>

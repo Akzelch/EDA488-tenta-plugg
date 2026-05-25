@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08 · TIMER6 / TIMER7 — time-base timers — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html" class="active">Timer</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">08 · A programmable periodic tick</div>
+    <h1>TIMER6 / TIMER7 — time-base timers</h1>
+    <p class="lede">
+      TIM6 and TIM7 are the simplest timers on the chip: a counter, a prescaler, and a
+      reload value that together fire an <em>update event</em> at a frequency you choose.
+      No input capture, no output compare — just a clean periodic tick. The whole exam-relevant
+      story is one formula and four control bits.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#what">What "basic" means here</a></li>
+      <li><a href="#two">The two timers</a></li>
+      <li><a href="#map">The register map</a></li>
+      <li><a href="#timebase">The time base — PSC, ATRLR &amp; the formula</a></li>
+      <li><a href="#ctlr1">CTLR1 — the control bits</a></li>
+      <li><a href="#dmaintenr">DMAINTENR — enabling the interrupt</a></li>
+      <li><a href="#intfr">INTFR &amp; SWEVGR — the flag and the kick</a></li>
+      <li><a href="#choose">Choosing PSC and ATRLR</a></li>
+      <li><a href="#irq">A periodic interrupt, end to end</a></li>
+      <li><a href="#checklist">The recipe</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="what">What "basic" means here</h2>
+  <p>
+    The chip has many timers (TIM1–TIM10); TIM6 and TIM7 are the <em>basic</em> ones. They do
+    exactly one thing: count clock pulses and raise an <em class="term">update event</em> (UEV)
+    when the count completes a full interval. That update event sets a flag and, if enabled,
+    an interrupt. They have none of the capture/compare channels the general-purpose timers
+    carry — which is precisely why they're the easy ones to reason about.
+  </p>
+
+  <div class="callout note">
+    <span class="badge">SysTick vs TIM6/7</span>
+    <div>
+      Both give you a periodic tick. SysTick is core-private with a fixed final value you
+      compute in raw clock pulses. TIM6/7 add a <strong>prescaler</strong>, so you can reach
+      slow periods (seconds) without a huge reload value, and they are ordinary peripheral
+      interrupts through the PFIC. Reach for a basic timer when SysTick's single divider is
+      too coarse.
+    </div>
+  </div>
+
+  <h2 id="two">The two timers</h2>
+  <table>
+    <thead><tr><th>Timer</th><th>Base address</th><th>PFIC IRQ</th><th>RCC enable (APB1)</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">TIM6</td><td class="mono">0x40001000</td><td class="mono">70</td><td class="mono">TIM6EN (1&lt;&lt;4)</td></tr>
+      <tr><td class="mono">TIM7</td><td class="mono">0x40001400</td><td class="mono">71</td><td class="mono">TIM7EN (1&lt;&lt;5)</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn">
+    <span class="badge">TIM7 is taken</span>
+    <div>
+      <code>dbg_delay_ms()</code> in the debug library is built on <strong>TIMER7</strong>. If
+      you're using dbg307's delay, leave TIM7 alone and build your own timing on
+      <strong>TIM6</strong>. Both timers' clocks are switched on by <code>dbg_clockinit()</code>.
+    </div>
+  </div>
+
+  <h2 id="map">The register map</h2>
+  <p>The registers you use are 16-bit. Offsets from the timer base:</p>
+  <table>
+    <thead><tr><th>Offset</th><th>Register</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">0x00</td><td class="mono"><span class="reg">CTLR1</span></td><td>Control — counter enable, one-pulse, auto-reload preload, update control.</td></tr>
+      <tr><td class="mono">0x0C</td><td class="mono"><span class="reg">DMAINTENR</span></td><td>DMA/Interrupt enable — the <code>UIE</code> update-interrupt enable.</td></tr>
+      <tr><td class="mono">0x10</td><td class="mono"><span class="reg">INTFR</span></td><td>Status — the <code>UIF</code> update flag.</td></tr>
+      <tr><td class="mono">0x14</td><td class="mono"><span class="reg">SWEVGR</span></td><td>Event generation — <code>UG</code>, force an update by software.</td></tr>
+      <tr><td class="mono">0x24</td><td class="mono"><span class="reg">CNT</span></td><td>Current counter value (read).</td></tr>
+      <tr><td class="mono">0x28</td><td class="mono"><span class="reg">PSC</span></td><td>Prescaler — divides the timer clock.</td></tr>
+      <tr><td class="mono">0x2C</td><td class="mono"><span class="reg">ATRLR</span></td><td>Auto-reload — the count the interval runs to.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="timebase">The time base — PSC, ATRLR &amp; the formula</h2>
+  <p>
+    The timer clock (<code>CLK</code>, 144 MHz under dbg307) is first divided by
+    <code>PSC + 1</code>, and the resulting tick increments <code>CNT</code>. When
+    <code>CNT</code> has counted <code>ATRLR + 1</code> ticks it wraps and raises the update
+    event. So the update-event frequency is:
+  </p>
+
+  <div class="formula">
+    UE Hz =
+    <span class="frac">
+      <span class="num">CLK Hz</span>
+      <span class="den">(<span class="var">PSC</span> + 1)(<span class="var">ATRLR</span> + 1)</span>
+    </span>
+    <span class="note">CLK = 144 MHz for MD307 under dbg307 · both PSC and ATRLR are 16-bit (0 … 65535)</span>
+  </div>
+
+  <p>
+    Read it as two stages: <code>PSC</code> sets the <em>tick rate</em>
+    (<code>CLK / (PSC+1)</code>), and <code>ATRLR</code> sets <em>how many ticks per interval</em>.
+    The period of the update event is the reciprocal — <code>(PSC+1)(ATRLR+1) / CLK</code> seconds.
+  </p>
+
+  <h2 id="ctlr1">CTLR1 — the control bits</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">CTLR1</span> — control register 1</span>
+      <span class="addr">offset 0x00</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s16">31 … 16</div>
+      <div class="s8">15 … 8</div>
+      <div class="s1">7</div><div class="s3">6 … 4</div>
+      <div class="s1">3</div><div class="s1">2</div><div class="s1">1</div><div class="s1">0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s16 r">reserved (16-bit register)</div>
+      <div class="s8 r">reserved</div>
+      <div class="s1 hl3">ARPE</div><div class="s3 r">·</div>
+      <div class="s1 hl4">OPM</div><div class="s1 hl">URS</div><div class="s1 hl">UDIS</div><div class="s1 used">CEN</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>CEN</strong> 0 counter enable · <strong>UDIS</strong> 1 update disable · <strong>URS</strong> 2 update source</span>
+      <span><strong>OPM</strong> 3 one-pulse · <strong>ARPE</strong> 7 auto-reload preload</span>
+    </div>
+  </div>
+
+  <div class="kv">
+    <div class="kv-row"><div class="k">CEN (0)</div><div class="v">Counter enable. <code>1</code> = running, <code>0</code> = stopped. The master switch.</div></div>
+    <div class="kv-row"><div class="k">UDIS (1)</div><div class="v">Update disable. <code>0</code> = update events happen normally; <code>1</code> = UEV suppressed. Leave it 0.</div></div>
+    <div class="kv-row"><div class="k">URS (2)</div><div class="v">Update request source. <code>0</code> = overflow, a software <code>UG</code>, or a slave trigger all cause an update; <code>1</code> = <em>only</em> a counter overflow/underflow does. Set it to 1 if you don't want a software <code>UG</code> to also fire your interrupt.</div></div>
+    <div class="kv-row"><div class="k">OPM (3)</div><div class="v">One-pulse mode. <code>0</code> = continuous (counter restarts each interval); <code>1</code> = stop after one interval (hardware clears CEN). Use 1 for a single timed pulse, 0 for a periodic tick.</div></div>
+    <div class="kv-row"><div class="k">ARPE (7)</div><div class="v">Auto-reload preload. <code>0</code> = writes to <code>ATRLR</code> take effect at the next update (buffered/shadowed); <code>1</code> = they take effect immediately. For a fixed period either is fine; for changing the period on the fly, <code>0</code> avoids glitches.</div></div>
+  </div>
+
+  <h2 id="dmaintenr">DMAINTENR — enabling the interrupt</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">DMAINTENR</span> — DMA / interrupt enable</span>
+      <span class="addr">offset 0x0C</span>
+    </div>
+    <div class="bf-row bits"><div class="s16">31 … 16</div><div class="s7">15 … 9</div><div class="s1">8</div><div class="s7">7 … 1</div><div class="s1">0</div></div>
+    <div class="bf-row values"><div class="s16 r">reserved</div><div class="s7 r">reserved</div><div class="s1 hl3">UDE</div><div class="s7 r">reserved</div><div class="s1 hl2">UIE</div></div>
+    <div class="bf-legend">
+      <span><strong>UIE</strong> bit 0 — update interrupt enable (<code>1</code> = an update event raises an interrupt)</span>
+      <span><strong>UDE</strong> bit 8 — update DMA request enable</span>
+    </div>
+  </div>
+  <p>
+    For a periodic interrupt this is the peripheral-level mask: set <code>UIE</code> and the
+    update event will assert the timer's IRQ. (Compare EXTI's <code>INTENR</code> and USART's
+    <code>RXNEIE</code> — same role, different peripheral.)
+  </p>
+
+  <h2 id="intfr">INTFR &amp; SWEVGR — the flag and the kick</h2>
+  <p>
+    <code>INTFR</code> bit 0 is <strong>UIF</strong>, the update interrupt flag: hardware sets
+    it to 1 when an update event occurs. Your handler must clear it, or the interrupt
+    re-fires. It clears by <strong>writing 0</strong> to the bit.
+  </p>
+  <p>
+    <code>SWEVGR</code> bit 0 is <strong>UG</strong>: write 1 and the timer generates an update
+    event exactly as if the counter had overflowed — handy to force the prescaler/reload to
+    load immediately, or for testing. Hardware clears UG by itself.
+  </p>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">INTFR</span> — status (bit 0 = UIF)</span>
+      <span class="addr">offset 0x10</span>
+    </div>
+    <div class="bf-row bits"><div class="s16">31 … 16</div><div class="s8">15 … 1</div><div class="s8">0</div></div>
+    <div class="bf-row values"><div class="s16 r">reserved</div><div class="s8 r">reserved (15 … 1)</div><div class="s8 hl2">UIF · write 0 to clear</div></div>
+  </div>
+
+  <h2 id="choose">Choosing PSC and ATRLR</h2>
+  <p>
+    The product <code>(PSC+1)(ATRLR+1)</code> is fixed by the period you want; you're free to
+    factor it however keeps both values inside 16 bits. A clean trick: prescale to a round
+    tick rate (1 MHz, 10 kHz, …), then make <code>ATRLR+1</code> the number of those ticks in
+    your interval.
+  </p>
+
+  <table>
+    <thead><tr><th>Target UE</th><th>(PSC+1)(ATRLR+1)</th><th>A clean split</th></tr></thead>
+    <tbody>
+      <tr><td>1 kHz (1 ms)</td><td class="mono">144 000</td><td class="mono">PSC = 143 (→1 MHz tick), ATRLR = 999</td></tr>
+      <tr><td>100 Hz (10 ms)</td><td class="mono">1 440 000</td><td class="mono">PSC = 143, ATRLR = 9 999</td></tr>
+      <tr><td>1 Hz (1 s)</td><td class="mono">144 000 000</td><td class="mono">PSC = 14 399 (→10 kHz tick), ATRLR = 9 999</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout tip">
+    <span class="badge">Worked: 1 ms tick</span>
+    <div>
+      Want UE = 1 kHz at CLK = 144 MHz. Need <code>(PSC+1)(ATRLR+1) = 144 000 000 / 1000 = 144 000</code>.
+      Prescale by 144 → 1 MHz tick, so <code>PSC = 143</code>. Then 1 MHz / 1 kHz = 1000 ticks
+      per interval → <code>ATRLR = 999</code>. Both well under 65535. Check:
+      <code>(143+1)(999+1) = 144 000</code>; <code>144 000 000 / 144 000 = 1000 Hz</code>. ✓
+    </div>
+  </div>
+
+  <h2 id="irq">A periodic interrupt, end to end</h2>
+  <p>
+    Same three layers as every other peripheral interrupt: enable at the peripheral
+    (<code>UIE</code>), enable in the PFIC (TIM6 = IRQ 70), and enable globally
+    (<code>mstatus.MIE</code>).
+  </p>
+
+  <span class="pre-title">Configure TIM6 for a 1 ms update interrupt</span>
+  <pre><span class="c">/* 0) clock TIM6 (APB1) — done by dbg_clockinit, shown for completeness */</span>
+*<span class="reg">RCC_APB1PCENR</span> |= <span class="reg">TIM6EN</span>;          <span class="c">// (1&lt;&lt;4)</span>
+
+<span class="c">/* 1) time base: 1 MHz tick, 1000 ticks → 1 kHz update */</span>
+<span class="reg">TIM6</span>-&gt;psc   = <span class="n">143</span>;                    <span class="c">// PSC+1 = 144 → 1 MHz</span>
+<span class="reg">TIM6</span>-&gt;atrlr = <span class="n">999</span>;                    <span class="c">// ATRLR+1 = 1000 → 1 ms period</span>
+<span class="reg">TIM6</span>-&gt;cnt   = <span class="n">0</span>;
+
+<span class="c">/* 2) force the prescaler/reload to load now, then clear the stray flag */</span>
+<span class="reg">TIM6</span>-&gt;swevgr = <span class="reg">TIM_UG</span>;               <span class="c">// generate an update event</span>
+<span class="reg">TIM6</span>-&gt;intfr  = <span class="n">0</span>;                     <span class="c">// clear UIF that UG just set</span>
+
+<span class="c">/* 3) peripheral mask: enable the update interrupt */</span>
+<span class="reg">TIM6</span>-&gt;dmaintenr |= <span class="reg">TIM_UIE</span>;          <span class="c">// (1&lt;&lt;0)</span>
+
+<span class="c">/* 4) install the handler (mtvec mode 3) and enable in PFIC */</span>
+*<span class="fn">IRQVEC</span>(<span class="reg">TIM6_IRQ</span>) = <span class="fn">tim6_handler</span>;   <span class="c">// IRQ 70</span>
+*<span class="fn">PFIC_IENR</span>(<span class="reg">TIM6_IRQ</span>) = <span class="fn">PFIC_IRQ_BPOS</span>(<span class="reg">TIM6_IRQ</span>);  <span class="c">// IENR3 bit 6</span>
+
+<span class="c">/* 5) start the counter, then global enable */</span>
+<span class="reg">TIM6</span>-&gt;ctlr1 |= <span class="reg">TIM_CEN</span>;              <span class="c">// (1&lt;&lt;0)</span>
+<span class="k">asm volatile</span>(<span class="s">"csrsi mstatus, 8"</span>);     <span class="c">// mstatus.MIE = 1</span></pre>
+
+  <span class="pre-title">The handler</span>
+  <pre><span class="k">void</span> __attribute__((interrupt)) <span class="fn">tim6_handler</span>(<span class="k">void</span>) {
+    <span class="k">if</span> (<span class="reg">TIM6</span>-&gt;intfr &amp; <span class="reg">TIM_UIF</span>) {
+        <span class="c">/* periodic work — every 1 ms */</span>
+        ...
+        <span class="reg">TIM6</span>-&gt;intfr = <span class="n">0</span>;   <span class="c">// ack — clear UIF by writing 0</span>
+    }
+}</pre>
+
+  <div class="callout gotcha">
+    <span class="badge">Clear UIF by writing 0</span>
+    <div>
+      Like SysTick (and unlike EXTI), the timer's update flag clears on a <strong>write of 0</strong>.
+      Skip the ack and the handler re-enters immediately on return. Also note the
+      <code>UG</code> kick in step 2 sets <code>UIF</code> as a side effect — clearing it before
+      enabling the interrupt avoids an immediate spurious fire.
+    </div>
+  </div>
+
+  <h2 id="checklist">The recipe</h2>
+  <ol class="steps">
+    <li><h3>Clock the timer</h3><p>Set <code>TIM6EN</code>/<code>TIM7EN</code> in <code>RCC_APB1PCENR</code> (already done by dbg307).</p></li>
+    <li><h3>Set the time base</h3><p>From the formula pick <code>PSC</code> and <code>ATRLR</code> so <code>(PSC+1)(ATRLR+1) = CLK / UE</code>.</p></li>
+    <li><h3>Load it</h3><p>Write <code>UG</code> in <code>SWEVGR</code> to latch PSC/ATRLR, then clear <code>UIF</code>.</p></li>
+    <li><h3>Enable the interrupt (if you want one)</h3><p><code>UIE</code> in <code>DMAINTENR</code> → PFIC <code>IENR</code> (TIM6 = IRQ 70) → <code>mstatus.MIE</code>.</p></li>
+    <li><h3>Start</h3><p>Set <code>CEN</code> in <code>CTLR1</code>. The counter runs and raises an update event each period.</p></li>
+  </ol>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <ul>
+        <li><em>Update-event frequency?</em> — <code>CLK / ((PSC+1)(ATRLR+1))</code>.</li>
+        <li><em>1 ms tick at 144 MHz?</em> — e.g. PSC = 143, ATRLR = 999.</li>
+        <li><em>Which bit starts the counter?</em> — <code>CEN</code> (CTLR1 bit 0).</li>
+        <li><em>Which bit enables the interrupt?</em> — <code>UIE</code> (DMAINTENR bit 0).</li>
+        <li><em>How do you ack it?</em> — clear <code>UIF</code> in <code>INTFR</code> by writing 0.</li>
+        <li><em>TIM6 IRQ number?</em> — 70 (TIM7 = 71). And TIM7 is used by <code>dbg_delay_ms</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sources">
+    <h4>Sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307, p.18 (TIMER6/TIMER7)</span> — timer base addresses; register map and offsets (CTLR1, DMAINTENR, INTFR, SWEVGR, CNT, PSC, ATRLR); the update-event formula <code>UE = CLK / ((PSC+1)(ATRLR+1))</code> with CLK = 144 MHz under dbg307; CTLR1 bits (ARPE 7, OPM 3, URS 2, UDIS 1, CEN 0); DMAINTENR bits (UDE 8, UIE 0); INTFR UIF (bit 0); SWEVGR UG (bit 0).</li>
+      <li><span class="src-tag">Quick Guide MD307, p.2</span> — <code>dbg_clockinit</code> enables the TIMER6 and TIMER7 clocks; <code>dbg_delay_ms</code> is implemented on TIMER7.</li>
+      <li><span class="src-tag">EDA488_lab4 / inc/md307.h</span> — TIM6/TIM7 base addresses, the <code>TIM_WCH_DEVICE</code> struct (ctlr1/dmaintenr/intfr/swevgr/cnt/psc/atrlr), the <code>TIM_*</code> bit macros (CEN/UIE/UIF/UG/ARPE/OPM/URS/UDIS), <code>TIM6_IRQ = 70</code> / <code>TIM7_IRQ = 71</code>, the <code>RCC_APB1PCENR</code> + <code>TIM6EN</code>/<code>TIM7EN</code> bits, and the <code>IRQVEC</code> / <code>PFIC_IENR</code> / <code>PFIC_IRQ_BPOS</code> macros used in the interrupt example.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: the PSC/ATRLR worked splits and the end-to-end interrupt sequence are composed
+      from the formula and bit definitions above (the provided labs don't include a TIM6/7
+      example), and the "clear UIF by writing 0" convention follows the standard behaviour of
+      these status flags — the Quick Guide states UIF's meaning but not the clear method in words.
+      All register layouts, the formula, and bit meanings are taken directly from the Quick Guide.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="07-systick.html">SysTick</a>
+    <a class="next" href="index.html">Back to overview</a>
+  </div>
+
+</main>
+</body>
+</html>

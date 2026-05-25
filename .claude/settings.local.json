@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import PyPDF2\")",
+      "Bash(pdfinfo \"QuickGuideMD307.pdf\")",
+      "Bash(grep -nA3 -iE \"systick|STK|interrupt|EXTI|mtvec|IRQVEC|mstatus\" lab3_2/src/assignment.c)"
+    ]
+  }
+}

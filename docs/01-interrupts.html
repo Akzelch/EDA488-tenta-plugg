@@ -9,13 +9,20 @@
 <body>
 
 <header class="topnav">
-  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
   <nav>
     <a href="index.html">Overview</a>
-    <a href="01-interrupts.html" class="active">CSRs &amp; entry</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html" class="active">CSRs</a>
     <a href="02-pfic.html">PFIC</a>
     <a href="03-exti.html">EXTI</a>
-    <a href="04-example-exti.html">Exam walkthrough</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
   </nav>
 </header>
 
@@ -113,7 +120,7 @@
     <div class="bf-row bits">
       <div class="s17">31 … 15</div>
       <div class="s2">14:13</div>
-      <div class="s3">12:11</div>
+      <div class="s2">12:11</div>
       <div class="s3">10:8</div>
       <div class="s1">7</div>
       <div class="s3">6:4</div>
@@ -123,7 +130,7 @@
     <div class="bf-row values">
       <div class="s17 r">reserved</div>
       <div class="s2 hl">FPUS</div>
-      <div class="s3 hl3">MPP</div>
+      <div class="s2 hl3">MPP</div>
       <div class="s3 r">·</div>
       <div class="s1 hl2">MPIE</div>
       <div class="s3 r">·</div>

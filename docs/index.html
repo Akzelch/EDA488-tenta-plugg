@@ -3,19 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EDA488 — Interrupts study hub</title>
+<title>EDA488 — MD307 bare-metal study hub</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
 <header class="topnav">
-  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
   <nav>
     <a href="index.html" class="active">Overview</a>
-    <a href="01-interrupts.html">CSRs &amp; entry</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
     <a href="02-pfic.html">PFIC</a>
     <a href="03-exti.html">EXTI</a>
-    <a href="04-example-exti.html">Exam walkthrough</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
   </nav>
 </header>
 
@@ -23,19 +30,33 @@
 
   <section class="hero">
     <div class="eyebrow">MOP · Maskinorienterad programmering</div>
-    <h1>How an interrupt actually happens on MD307</h1>
+    <h1>The MD307, register by register</h1>
     <p class="lede">
-      A pin wiggles. Somehow, ten nanoseconds later, your C handler is running.
-      This is a study guide to the bits in between — the CSRs, the PFIC, the EXTI
-      block — built specifically so you can answer questions like
-      <em class="term">Uppgift 6</em> in the example exam without having to memorise anything.
+      A study guide to the bare-metal peripherals you actually program in the exam: the
+      interrupt path, the GPIO and USART blocks, and the SysTick and basic timers. Built so
+      you can answer the register questions — like <em class="term">Uppgift 6</em> in the
+      example exam — by reconstruction, not memorisation. The
+      <strong class="bright">Quick Guide MD307</strong> is the source of truth throughout.
     </p>
   </section>
 
-  <h2>The whole journey, end to end</h2>
+  <h2>Three chapters</h2>
   <p>
-    Every external interrupt on MD307 follows the same path. Read this top to bottom and
-    everything else on these pages is just a zoom-in on one box.
+    The material splits into three groups. Read a chapter top to bottom and each page is just
+    a zoom-in on one block of silicon.
+  </p>
+
+  <div class="kv">
+    <div class="kv-row"><div class="k">1 · Interrupts</div><div class="v">How a signal becomes a running handler: the CPU's CSRs, the PFIC controller, the EXTI pin block, and a full exam walkthrough.</div></div>
+    <div class="kv-row"><div class="k">2 · I/O peripherals</div><div class="v">Talking to the outside world: GPIO pin configuration, and the USART serial port.</div></div>
+    <div class="kv-row"><div class="k">3 · Timing &amp; counters</div><div class="v">Measuring and pacing time: the SysTick core counter and the TIMER6/7 basic timers.</div></div>
+  </div>
+
+  <!-- ===================== CHAPTER 1 ===================== -->
+  <h2 id="ch1">Chapter 1 · The interrupt machinery</h2>
+  <p>
+    Every external interrupt follows the same path. Three layers do three jobs — forget any
+    of them and your interrupt does nothing.
   </p>
 
   <div class="flow">
@@ -55,48 +76,97 @@
   <div class="callout note">
     <span class="badge">Mental model</span>
     <div>
-      <p>Three layers do three jobs. Forget any of them and your interrupt does nothing.</p>
       <ul>
-        <li><span class="bright">The peripheral layer</span> — GPIO + AFIO + EXTI — decides <em>when</em> to ask. It watches a pin and raises a request when a rising/falling edge happens.</li>
-        <li><span class="bright">The controller layer</span> — PFIC — decides <em>which</em> request gets through. It's a per-IRQ enable mask sitting between every peripheral and the CPU.</li>
+        <li><span class="bright">The peripheral layer</span> — GPIO + AFIO + EXTI — decides <em>when</em> to ask. It watches a pin and raises a request on an edge.</li>
+        <li><span class="bright">The controller layer</span> — PFIC — decides <em>which</em> request gets through. A per-IRQ enable mask between every peripheral and the CPU.</li>
         <li><span class="bright">The core layer</span> — RISC-V CSRs — decides <em>whether to interrupt at all</em>. Global enable, vectoring mode, saved PC, cause code, return.</li>
       </ul>
     </div>
   </div>
-
-  <h2>Pages, in study order</h2>
 
   <div class="cards">
     <a class="card" href="01-interrupts.html">
       <div class="num">01 · Core</div>
       <span class="title">Exception mechanism &amp; CSRs</span>
       <span class="desc">
-        mstatus, mtvec, mepc, mcause, mtval, gintenr. What the hardware saves
-        when an interrupt fires, and what <code>mret</code> restores.
+        mstatus, mtvec, mepc, mcause, mtval, gintenr. What hardware saves when an interrupt
+        fires, and what <code>mret</code> restores.
       </span>
     </a>
     <a class="card" href="02-pfic.html">
       <div class="num">02 · Controller</div>
       <span class="title">PFIC — interrupt controller</span>
       <span class="desc">
-        The mask register every peripheral interrupt has to pass through. How to
-        find the right bit in the right IENR register for a given IRQ number.
+        The mask every peripheral interrupt passes through. Find the right bit in the right
+        IENR register for a given IRQ number.
       </span>
     </a>
     <a class="card" href="03-exti.html">
       <div class="num">03 · Peripheral</div>
       <span class="title">EXTI — external pin interrupts</span>
       <span class="desc">
-        How a GPIO pin becomes an interrupt. AFIO pin-to-line mux, edge select,
-        the shared IRQ groups, and the pending bit you must clear in the handler.
+        How a GPIO pin becomes an interrupt: the AFIO mux, edge select, the shared IRQ groups,
+        and the pending bit you must clear.
       </span>
     </a>
     <a class="card" href="04-example-exti.html">
       <div class="num">04 · Exam</div>
       <span class="title">Uppgift 6 — annotated solution</span>
       <span class="desc">
-        Walking the D-flip-flop EXTI question line by line. Why each bit is set,
-        and a heads-up about a likely typo in the official answer.
+        The D-flip-flop EXTI question line by line. Why each bit is set, and a likely typo in
+        the official answer.
+      </span>
+    </a>
+  </div>
+
+  <!-- ===================== CHAPTER 2 ===================== -->
+  <h2 id="ch2">Chapter 2 · I/O peripherals</h2>
+  <p>
+    Before a pin can interrupt, drive an LED, or carry a byte, the GPIO block has to be told
+    what it is. Then the USART turns bytes into edges on a wire.
+  </p>
+
+  <div class="cards">
+    <a class="card" href="05-gpio.html">
+      <div class="num">05 · Pins</div>
+      <span class="title">GPIO — ports, pins &amp; config</span>
+      <span class="desc">
+        The CNF·MODE table, the 4-bit-per-pin layout, atomic set/clear with BSHR/BCR, and the
+        clock trap that silently kills ports B and C.
+      </span>
+    </a>
+    <a class="card" href="06-usart.html">
+      <div class="num">06 · Serial</div>
+      <span class="title">USART — transmit &amp; receive</span>
+      <span class="desc">
+        The baud-rate divisor, the TXE / RXNE flags that gate polling, and how to receive on
+        an interrupt.
+      </span>
+    </a>
+  </div>
+
+  <!-- ===================== CHAPTER 3 ===================== -->
+  <h2 id="ch3">Chapter 3 · Timing &amp; counters</h2>
+  <p>
+    Two ways to measure and pace time: SysTick, the simple counter wired to the core, and the
+    TIMER6/7 basic timers with a prescaler for slow, precise periods.
+  </p>
+
+  <div class="cards">
+    <a class="card" href="07-systick.html">
+      <div class="num">07 · Core counter</div>
+      <span class="title">SysTick — the system counter</span>
+      <span class="desc">
+        The 64-bit counter, every CTLR bit, the up/down "final value", tick maths at 144 MHz,
+        and polling vs. interrupt.
+      </span>
+    </a>
+    <a class="card" href="08-timer.html">
+      <div class="num">08 · Basic timers</div>
+      <span class="title">TIMER6 / TIMER7</span>
+      <span class="desc">
+        Prescaler + auto-reload, the update-event formula, the four control bits, and a
+        periodic interrupt end to end.
       </span>
     </a>
   </div>
@@ -104,12 +174,11 @@
   <h2>What you should be able to do after this</h2>
 
   <div class="kv">
-    <div class="kv-row"><div class="k">Read a wiring diagram</div><div class="v">Identify which pin is the interrupt source and which edge matters.</div></div>
-    <div class="kv-row"><div class="k">Configure GPIO</div><div class="v">Set the input pin as floating input and the output pin as push-pull, touching <em>only</em> the bits you're using.</div></div>
-    <div class="kv-row"><div class="k">Route the pin → EXTI</div><div class="v">Pick the right <code>AFIO_EXTICRn</code> register and the right 4-bit field, write the port code.</div></div>
-    <div class="kv-row"><div class="k">Configure EXTI</div><div class="v">Enable the line in <code>INTENR</code>, pick the edge in <code>RTENR</code>/<code>FTENR</code>.</div></div>
-    <div class="kv-row"><div class="k">Enable in PFIC</div><div class="v">Look up the IRQ id in the vector table, divide-by-32 to pick <code>IENRn</code>, modulo-32 for the bit.</div></div>
-    <div class="kv-row"><div class="k">Write the handler</div><div class="v">Clear the EXTI pending bit by writing <em>1</em> to <code>INTFR</code> before returning, or it fires forever.</div></div>
+    <div class="kv-row"><div class="k">Configure any pin</div><div class="v">Pick the 4-bit CNF·MODE field for input/output/AF, write only that pin's slot, set its level or pull.</div></div>
+    <div class="kv-row"><div class="k">Wire a pin to an interrupt</div><div class="v">Route pin → EXTI line via AFIO, pick the edge, unmask in EXTI, enable the right PFIC IRQ, clear the pending bit in the handler.</div></div>
+    <div class="kv-row"><div class="k">Map any IRQ to a PFIC bit</div><div class="v">Divide the vector number by 32 for the IENR register, modulo 32 for the bit.</div></div>
+    <div class="kv-row"><div class="k">Move a byte over serial</div><div class="v">Set the baud divisor, poll <code>TXE</code>/<code>RXNE</code>, or take a receive interrupt.</div></div>
+    <div class="kv-row"><div class="k">Produce a precise delay or tick</div><div class="v">Compute a SysTick compare value, or a TIM6 PSC/ATRLR pair, for a target period — polled or interrupt-driven.</div></div>
   </div>
 
   <h2>Glossary — bilingual terms you'll see</h2>
@@ -125,8 +194,28 @@
       <tr><td class="mono">avvaktar</td><td class="mono">pending</td><td>A request is raised but hasn't been serviced yet.</td></tr>
       <tr><td class="mono">kvitteras</td><td class="mono">acknowledged / cleared</td><td>What you do to a pending bit so it stops firing.</td></tr>
       <tr><td class="mono">kritisk region</td><td class="mono">critical section</td><td>Code run with interrupts disabled.</td></tr>
+      <tr><td class="mono">räknarkrets</td><td class="mono">counter / timer</td><td>SysTick and TIM6/7 are <span class="sv">räknarkretsar</span>.</td></tr>
+      <tr><td class="mono">tidsbas</td><td class="mono">time base</td><td>A timer's tick rate, set by its prescaler and reload value.</td></tr>
+      <tr><td class="mono">ut-/ingång</td><td class="mono">output / input</td><td>A GPIO pin's direction, set by the MODE field.</td></tr>
     </tbody>
   </table>
+
+  <div class="sources">
+    <h4>About these notes &amp; sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307</span> (Roger Johansson, Chalmers, 2026-03-15) — the exam reference and the source of truth for every register layout, bit definition, vector number and formula across all pages. Each page lists the specific Quick Guide pages it draws on.</li>
+      <li><span class="src-tag">EDA488_lab4</span> — <code>inc/md307.h</code> for register macros, structs, IRQ numbers and bit names; <code>lib/gpio.c</code>, <code>lib/keypad.c</code>, <code>src/main.c</code> for real configuration code.</li>
+      <li><span class="src-tag">lab3_2</span> — <code>src/assignment.c</code> for the polled-SysTick and EXTI examples reproduced and annotated here.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: where a page explains something the Quick Guide implies but doesn't state in
+      words — the requirement to enable a peripheral's RCC clock first, standard flag-clear
+      conventions, worked numeric examples, and the interrupt-driven flows for SysTick/USART/TIM6
+      not demonstrated in the provided labs — that is noted in the page's own "Sources" box and
+      drawn from general STM32/CH32-family knowledge (training data). All register layouts, bit
+      meanings, vector numbers and formulas are taken directly from the Quick Guide.
+    </p>
+  </div>
 
   <div class="foot">
     <span></span>
