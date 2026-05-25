@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 · PFIC — interrupt controller — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <a href="01-interrupts.html">CSRs &amp; entry</a>
+    <a href="02-pfic.html" class="active">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam walkthrough</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">02 · The middleman</div>
+    <h1>PFIC — Programmable Fast Interrupt Controller</h1>
+    <p class="lede">
+      Every peripheral interrupt — EXTI, USART, TIM, DMA — passes through the PFIC
+      before it ever touches the core. This page is a method: given an IRQ number, find
+      the bit you need to flip.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#why">Why a controller at all</a></li>
+      <li><a href="#regs">The 7 register families</a></li>
+      <li><a href="#mapping">Mapping an IRQ to a (register, bit)</a></li>
+      <li><a href="#set-vs-clear">Why there are <em>two</em> enable registers</a></li>
+      <li><a href="#priority">Priority</a></li>
+      <li><a href="#patterns">Code patterns</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="why">Why a controller at all</h2>
+  <p>
+    The MD307 has around 100 distinct peripheral interrupt sources. The core has exactly
+    one interrupt input. The PFIC's job is the OR-gate in between, plus a per-source mask
+    so you can choose which sources actually reach the core.
+  </p>
+
+  <div class="flow">
+    <div class="node peri"><div class="label">~100 sources</div><div class="name">EXTI · USART · TIM · DMA · …</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">per-source mask</div><div class="name">PFIC_IENRn</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">pending matrix</div><div class="name">PFIC_IPRn</div></div>
+    <div class="arrow">→</div>
+    <div class="node cpu"><div class="label">single line</div><div class="name">RISC-V core</div></div>
+  </div>
+
+  <p>
+    For an interrupt to actually fire, two switches both have to be on:
+    the per-source PFIC enable, and the global <code>mstatus.MIE</code> on the core.
+    Forget either one and your handler never runs. This is the most common
+    "why doesn't my interrupt work" bug.
+  </p>
+
+  <h2 id="regs">The 7 register families</h2>
+  <p>
+    Each family is a set of four 32-bit registers (subscripts 1..4). Each <em>bit</em> in a
+    register corresponds to one IRQ number. Family <code>n</code> covers IRQs
+    <code>32(n-1)</code> … <code>32n-1</code>.
+  </p>
+
+  <table>
+    <thead><tr><th>Family</th><th>Role</th><th>What writing 1 does</th></tr></thead>
+    <tbody>
+      <tr><td class="mono"><span class="reg">PFIC_ISRn</span></td><td>Interrupt Enabled <em>Status</em></td><td>read-only — is this IRQ currently enabled?</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IENRn</span></td><td>Interrupt <em>Set</em> Enable</td><td><strong>enables</strong> the IRQ (writing 0 is a no-op)</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IRERn</span></td><td>Interrupt <em>Clear</em> Enable</td><td><strong>disables</strong> the IRQ (writing 0 is a no-op)</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IPRn</span></td><td>Interrupt Pending status</td><td>read-only — is this IRQ pending (waiting to be serviced)?</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IPSRn</span></td><td>Interrupt <em>Set</em> Pending</td><td>forces the IRQ pending — software-trigger an interrupt</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IPRRn</span></td><td>Interrupt <em>Reset</em> Pending</td><td>clears the pending bit without running the handler</td></tr>
+      <tr><td class="mono"><span class="reg">PFIC_IACTRn</span></td><td>Interrupt Activation</td><td>read-only — is the handler currently executing?</td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    Per-IRQ priority lives in <code>PFIC_IPRIORn</code> (one byte per IRQ, n = 0..63) but
+    you almost never touch these in the labs — the default order is fine.
+  </p>
+
+  <h2 id="mapping">Mapping an IRQ number to a (register, bit)</h2>
+
+  <p>This is the one calculation you'll do over and over. Memorise it.</p>
+
+  <div class="callout note">
+    <span class="badge">The formula</span>
+    <div>
+      Given IRQ number <code>k</code> (which is the same as the vector number from the table on Quick Guide p.14):
+      <pre style="margin: 8px 0 0;">register index = k / 32 + 1
+bit position   = k % 32</pre>
+    </div>
+  </div>
+
+  <p>So for the EXTI IRQs (Quick Guide vector table, p.14):</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>EXTI line</th>
+        <th>IRQ / vector</th>
+        <th>Register</th>
+        <th>Bit</th>
+        <th>Enable line</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>EXTI0</td><td class="mono">22</td><td class="mono"><span class="reg">PFIC_IENR1</span></td><td class="mono">22</td><td class="mono"><span class="reg">*PFIC_IENR1</span> |= (1 &lt;&lt; <span class="n">22</span>);</td></tr>
+      <tr><td>EXTI1</td><td class="mono">23</td><td class="mono"><span class="reg">PFIC_IENR1</span></td><td class="mono">23</td><td class="mono"><span class="reg">*PFIC_IENR1</span> |= (1 &lt;&lt; <span class="n">23</span>);</td></tr>
+      <tr><td>EXTI2</td><td class="mono">24</td><td class="mono"><span class="reg">PFIC_IENR1</span></td><td class="mono">24</td><td class="mono"><span class="reg">*PFIC_IENR1</span> |= (1 &lt;&lt; <span class="n">24</span>);</td></tr>
+      <tr><td>EXTI3</td><td class="mono">25</td><td class="mono"><span class="reg">PFIC_IENR1</span></td><td class="mono">25</td><td class="mono"><span class="reg">*PFIC_IENR1</span> |= (1 &lt;&lt; <span class="n">25</span>);</td></tr>
+      <tr><td>EXTI4</td><td class="mono">26</td><td class="mono"><span class="reg">PFIC_IENR1</span></td><td class="mono">26</td><td class="mono"><span class="reg">*PFIC_IENR1</span> |= (1 &lt;&lt; <span class="n">26</span>);</td></tr>
+      <tr><td>EXTI9_5 (shared 5–9)</td><td class="mono">39</td><td class="mono"><span class="reg">PFIC_IENR2</span></td><td class="mono">7 <span class="dim">(=39−32)</span></td><td class="mono"><span class="reg">*PFIC_IENR2</span> |= (1 &lt;&lt; <span class="n">7</span>);</td></tr>
+      <tr><td>EXTI15_10 (shared 10–15)</td><td class="mono">56</td><td class="mono"><span class="reg">PFIC_IENR2</span></td><td class="mono">24 <span class="dim">(=56−32)</span></td><td class="mono"><span class="reg">*PFIC_IENR2</span> |= (1 &lt;&lt; <span class="n">24</span>);</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout gotcha">
+    <span class="badge">Common slip</span>
+    <div>
+      EXTI lines 5–9 share <em>one</em> IRQ. So do 10–15. If your pin is PB12, the IRQ
+      you enable in PFIC is <strong>EXTI15_10</strong> (IRQ 56), not anything called "EXTI12".
+      Your single shared handler then has to read <code>EXTI_INTFR</code> to figure out
+      which of the 6 lines actually fired.
+    </div>
+  </div>
+
+  <h2 id="set-vs-clear">Why there are <em>two</em> enable registers</h2>
+  <p>
+    PFIC splits enable into <code>IENR</code> (set) and <code>IRER</code> (reset). Writing
+    a <code>1</code> to a bit in <code>IENR</code> enables that IRQ. Writing a <code>1</code>
+    to the same bit in <code>IRER</code> disables it. Writing <code>0</code> to either does
+    nothing. The reason is so you don't have to read-modify-write — and so you can't accidentally
+    disable IRQ <em>B</em> while you were trying to enable IRQ <em>A</em>.
+  </p>
+
+  <div class="compare">
+    <div class="col bad">
+      <h5>The race-prone version</h5>
+      <pre><span class="c">// read, modify, write — anything could change between</span>
+<span class="k">unsigned</span> r = *<span class="reg">IENR1</span>;
+r |= (<span class="n">1</span> &lt;&lt; <span class="n">22</span>);
+*<span class="reg">IENR1</span> = r;</pre>
+    </div>
+    <div class="col good">
+      <h5>Idiomatic on PFIC</h5>
+      <pre><span class="c">// single write — only the bits I set change</span>
+*<span class="reg">PFIC_IENR1</span> = (<span class="n">1</span> &lt;&lt; <span class="n">22</span>);</pre>
+    </div>
+  </div>
+
+  <p>
+    Because writing <code>0</code> is a no-op on these set-style registers, the cleaner
+    pattern is <em>direct assignment</em>, not <code>|=</code>. In labs you'll see both;
+    they behave identically for these registers.
+  </p>
+
+  <h2 id="priority">Priority</h2>
+  <p>
+    PFIC supports up to 256 priority levels per IRQ via the <code>PFIC_IPRIORn</code>
+    byte array. Lower number = higher priority. The Quick Guide vector table shows the
+    <em>default</em> priority assigned at boot (0 for SysTick, 8 for EXTI0, etc.). You can
+    re-assign with <code>csrr/csrw</code>-style writes to <code>PFIC_IPRIORn</code>, but for
+    typical lab work you leave defaults alone.
+  </p>
+  <p>
+    A higher-priority interrupt <em>can</em> pre-empt a lower one — but only if you've
+    re-enabled <code>mstatus.MIE</code> inside your handler. Out of the box, ISRs run to
+    completion.
+  </p>
+
+  <h2 id="patterns">Code patterns</h2>
+
+  <h3>Enabling an IRQ (the form you'll write in every lab)</h3>
+  <pre><span class="c">/* Pseudo-macros — the Quick Guide assumes you've defined these. */</span>
+<span class="k">#define</span> <span class="reg">PFIC_IENR1</span>  ((<span class="k">volatile unsigned</span> *)<span class="n">0xE000E100</span>)
+<span class="k">#define</span> <span class="reg">PFIC_IENR2</span>  ((<span class="k">volatile unsigned</span> *)<span class="n">0xE000E104</span>)
+
+<span class="c">/* Enable EXTI0 (IRQ 22) */</span>
+*<span class="reg">PFIC_IENR1</span> = (<span class="n">1</span> &lt;&lt; <span class="n">22</span>);
+
+<span class="c">/* Enable USART1 (IRQ 53) — 53 / 32 = 1, 53 % 32 = 21, so IENR2 bit 21 */</span>
+*<span class="reg">PFIC_IENR2</span> = (<span class="n">1</span> &lt;&lt; <span class="n">21</span>);
+
+<span class="c">/* Enable the shared EXTI15_10 (IRQ 56) — 56 / 32 = 1, 56 % 32 = 24 */</span>
+*<span class="reg">PFIC_IENR2</span> = (<span class="n">1</span> &lt;&lt; <span class="n">24</span>);</pre>
+
+  <h3>Disabling an IRQ — different register</h3>
+  <pre><span class="c">/* Disable EXTI0 — write to IRER, not IENR */</span>
+*<span class="reg">PFIC_IRER1</span> = (<span class="n">1</span> &lt;&lt; <span class="n">22</span>);</pre>
+
+  <h3>Software-triggering an interrupt</h3>
+  <pre><span class="c">/* Force IRQ 53 (USART1) pending — handler runs as if hardware asked. */</span>
+*<span class="reg">PFIC_IPSR2</span> = (<span class="n">1</span> &lt;&lt; <span class="n">21</span>);</pre>
+
+  <h3>Manually clearing a pending bit</h3>
+  <pre><span class="c">/* Sometimes useful between init steps — discards a spurious request. */</span>
+*<span class="reg">PFIC_IPRR1</span> = (<span class="n">1</span> &lt;&lt; <span class="n">22</span>);</pre>
+
+  <div class="callout warn">
+    <span class="badge">PFIC pending vs EXTI pending</span>
+    <div>
+      For external interrupts there are <strong>two</strong> pending bits, one in each
+      controller. Your handler must clear the <em>peripheral's</em> pending bit
+      (<code>EXTI_INTFR</code> for EXTI) — the PFIC pending bit clears automatically when
+      the handler is entered. If you only clear PFIC and not EXTI, the EXTI keeps asserting,
+      PFIC re-pends, and you loop forever inside the ISR. See the
+      <a href="03-exti.html">EXTI page</a> for the exact form.
+    </div>
+  </div>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <p>You should be able to answer without lookup:</p>
+      <ul>
+        <li><em>What two switches enable a peripheral interrupt?</em> — PFIC's per-IRQ <code>IENR</code> bit and core's <code>mstatus.MIE</code>.</li>
+        <li><em>Given IRQ k, which register/bit?</em> — <code>IENR(k/32+1)</code> at bit <code>k%32</code>.</li>
+        <li><em>For EXTI12, which IRQ?</em> — EXTI15_10 (shared), vector 56, so <code>PFIC_IENR2</code> bit 24.</li>
+        <li><em>Why "set" and "reset" registers?</em> — Single-write atomic enable/disable; can't accidentally touch another IRQ.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="01-interrupts.html">CSRs &amp; entry</a>
+    <a class="next" href="03-exti.html">EXTI external interrupts</a>
+  </div>
+
+</main>
+</body>
+</html>

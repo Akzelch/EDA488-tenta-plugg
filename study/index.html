@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EDA488 — Interrupts study hub</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <nav>
+    <a href="index.html" class="active">Overview</a>
+    <a href="01-interrupts.html">CSRs &amp; entry</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam walkthrough</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">MOP · Maskinorienterad programmering</div>
+    <h1>How an interrupt actually happens on MD307</h1>
+    <p class="lede">
+      A pin wiggles. Somehow, ten nanoseconds later, your C handler is running.
+      This is a study guide to the bits in between — the CSRs, the PFIC, the EXTI
+      block — built specifically so you can answer questions like
+      <em class="term">Uppgift 6</em> in the example exam without having to memorise anything.
+    </p>
+  </section>
+
+  <h2>The whole journey, end to end</h2>
+  <p>
+    Every external interrupt on MD307 follows the same path. Read this top to bottom and
+    everything else on these pages is just a zoom-in on one box.
+  </p>
+
+  <div class="flow">
+    <div class="node peri"><div class="label">Pin</div><div class="name">GPIO B12</div></div>
+    <div class="arrow">→</div>
+    <div class="node peri"><div class="label">Mux</div><div class="name">AFIO_EXTICR</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">Edge detect</div><div class="name">EXTI line 12</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">Controller</div><div class="name">PFIC</div></div>
+    <div class="arrow">→</div>
+    <div class="node cpu"><div class="label">Core</div><div class="name">RISC-V</div></div>
+    <div class="arrow">→</div>
+    <div class="node cpu"><div class="label">Handler</div><div class="name">vector 56</div></div>
+  </div>
+
+  <div class="callout note">
+    <span class="badge">Mental model</span>
+    <div>
+      <p>Three layers do three jobs. Forget any of them and your interrupt does nothing.</p>
+      <ul>
+        <li><span class="bright">The peripheral layer</span> — GPIO + AFIO + EXTI — decides <em>when</em> to ask. It watches a pin and raises a request when a rising/falling edge happens.</li>
+        <li><span class="bright">The controller layer</span> — PFIC — decides <em>which</em> request gets through. It's a per-IRQ enable mask sitting between every peripheral and the CPU.</li>
+        <li><span class="bright">The core layer</span> — RISC-V CSRs — decides <em>whether to interrupt at all</em>. Global enable, vectoring mode, saved PC, cause code, return.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Pages, in study order</h2>
+
+  <div class="cards">
+    <a class="card" href="01-interrupts.html">
+      <div class="num">01 · Core</div>
+      <span class="title">Exception mechanism &amp; CSRs</span>
+      <span class="desc">
+        mstatus, mtvec, mepc, mcause, mtval, gintenr. What the hardware saves
+        when an interrupt fires, and what <code>mret</code> restores.
+      </span>
+    </a>
+    <a class="card" href="02-pfic.html">
+      <div class="num">02 · Controller</div>
+      <span class="title">PFIC — interrupt controller</span>
+      <span class="desc">
+        The mask register every peripheral interrupt has to pass through. How to
+        find the right bit in the right IENR register for a given IRQ number.
+      </span>
+    </a>
+    <a class="card" href="03-exti.html">
+      <div class="num">03 · Peripheral</div>
+      <span class="title">EXTI — external pin interrupts</span>
+      <span class="desc">
+        How a GPIO pin becomes an interrupt. AFIO pin-to-line mux, edge select,
+        the shared IRQ groups, and the pending bit you must clear in the handler.
+      </span>
+    </a>
+    <a class="card" href="04-example-exti.html">
+      <div class="num">04 · Exam</div>
+      <span class="title">Uppgift 6 — annotated solution</span>
+      <span class="desc">
+        Walking the D-flip-flop EXTI question line by line. Why each bit is set,
+        and a heads-up about a likely typo in the official answer.
+      </span>
+    </a>
+  </div>
+
+  <h2>What you should be able to do after this</h2>
+
+  <div class="kv">
+    <div class="kv-row"><div class="k">Read a wiring diagram</div><div class="v">Identify which pin is the interrupt source and which edge matters.</div></div>
+    <div class="kv-row"><div class="k">Configure GPIO</div><div class="v">Set the input pin as floating input and the output pin as push-pull, touching <em>only</em> the bits you're using.</div></div>
+    <div class="kv-row"><div class="k">Route the pin → EXTI</div><div class="v">Pick the right <code>AFIO_EXTICRn</code> register and the right 4-bit field, write the port code.</div></div>
+    <div class="kv-row"><div class="k">Configure EXTI</div><div class="v">Enable the line in <code>INTENR</code>, pick the edge in <code>RTENR</code>/<code>FTENR</code>.</div></div>
+    <div class="kv-row"><div class="k">Enable in PFIC</div><div class="v">Look up the IRQ id in the vector table, divide-by-32 to pick <code>IENRn</code>, modulo-32 for the bit.</div></div>
+    <div class="kv-row"><div class="k">Write the handler</div><div class="v">Clear the EXTI pending bit by writing <em>1</em> to <code>INTFR</code> before returning, or it fires forever.</div></div>
+  </div>
+
+  <h2>Glossary — bilingual terms you'll see</h2>
+  <table>
+    <thead><tr><th>Swedish</th><th>English</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">undantag</td><td class="mono">exception</td><td>Umbrella term — covers traps, interrupts, faults.</td></tr>
+      <tr><td class="mono">avbrott</td><td class="mono">interrupt</td><td>Asynchronous exception from a peripheral.</td></tr>
+      <tr><td class="mono">behörighetsnivå</td><td class="mono">privilege level</td><td>MD307 uses U (user, 0) and M (machine, 3).</td></tr>
+      <tr><td class="mono">vektortabell</td><td class="mono">vector table</td><td>Array of handler addresses indexed by interrupt id.</td></tr>
+      <tr><td class="mono">hanteringsrutin</td><td class="mono">handler / ISR</td><td>The function that runs when the interrupt fires.</td></tr>
+      <tr><td class="mono">flank</td><td class="mono">edge</td><td><span class="sv">positiv flank</span> = rising edge, <span class="sv">negativ flank</span> = falling edge.</td></tr>
+      <tr><td class="mono">avvaktar</td><td class="mono">pending</td><td>A request is raised but hasn't been serviced yet.</td></tr>
+      <tr><td class="mono">kvitteras</td><td class="mono">acknowledged / cleared</td><td>What you do to a pending bit so it stops firing.</td></tr>
+      <tr><td class="mono">kritisk region</td><td class="mono">critical section</td><td>Code run with interrupts disabled.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="foot">
+    <span></span>
+    <a class="next" href="01-interrupts.html">Start with the CSRs</a>
+  </div>
+
+</main>
+</body>
+</html>

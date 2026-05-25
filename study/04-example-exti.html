@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04 · Uppgift 6 walkthrough — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <a href="01-interrupts.html">CSRs &amp; entry</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html" class="active">Exam walkthrough</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">04 · Tentamen exempel 1 · Uppgift 6 (5p)</div>
+    <h1>The flip-flop EXTI question, line by line</h1>
+    <p class="lede">
+      Reading the answer key alone is not enough — half of doing well on this question
+      is figuring out which edge corresponds to a button press, and which IRQ the line
+      ends up on. We'll work through both, and flag a place where the official solution
+      is almost certainly wrong.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#circuit">Reading the circuit</a></li>
+      <li><a href="#question">What the question is asking</a></li>
+      <li><a href="#decisions">Decisions before any code</a></li>
+      <li><a href="#code">The code, with every magic number explained</a></li>
+      <li><a href="#bug">The PFIC line — official answer vs. the vector table</a></li>
+      <li><a href="#handler">What the handler would look like</a></li>
+      <li><a href="#variations">Variations the exam could throw at you</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="circuit">Reading the circuit</h2>
+
+  <p>The circuit on the exam paper:</p>
+  <pre>            Vdd
+             │
+             │ (1D = 1, always)
+             ▼
+        ┌─────────┐
+        │   1D    │
+button →│>C1   q0 │── (other use, e.g. LED)
+        │       ─ │
+   PC4 →│  R   q0 │── Port B, bit 12
+        └─────────┘</pre>
+
+  <p>Flip-flop behaviour, restated:</p>
+  <ul>
+    <li><strong>Rising edge on C1</strong> (button press) <em>and</em> <strong>R = 0</strong> → q0 takes the value of 1D, i.e. <strong>q0 = 1</strong>.</li>
+    <li><strong>R = 1</strong> → q0 is forced to <strong>0</strong> (asynchronous reset).</li>
+  </ul>
+
+  <p>
+    The wire labelled <code>q0-bar</code> goes to <strong>PB12</strong>. So PB12 is the
+    <em>inverse</em> of the internal state. That single inversion is the whole reason the
+    interrupt must trigger on a <em>falling</em> edge:
+  </p>
+
+  <table>
+    <thead><tr><th>Event</th><th>q0</th><th>PB12 (q̄0)</th><th>PB12 edge</th></tr></thead>
+    <tbody>
+      <tr><td>idle</td><td>0</td><td>1</td><td>—</td></tr>
+      <tr><td>user presses button</td><td>1</td><td>0</td><td><span class="bright">falling</span> ✓ trigger</td></tr>
+      <tr><td>CPU pulses PC4 = 1 to reset</td><td>0</td><td>1</td><td>rising — masked</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout note">
+    <span class="badge">Why this matters</span>
+    <div>
+      If you'd configured rising-edge instead, the interrupt would fire when the CPU
+      resets the flip-flop — i.e. once per <em>handled</em> press, plus once on startup. You'd
+      seem to be detecting events but they'd all be self-inflicted. Always re-derive
+      "which edge is the event we care about" from the wiring, not from intuition about
+      buttons.
+    </div>
+  </div>
+
+  <h2 id="question">What the question is asking</h2>
+
+  <p>Quoting the exam (translated):</p>
+
+  <blockquote class="dim">
+    Write a function <code>app_init</code> that initialises the interrupt machinery, i.e.
+    for MD307: <strong>AFIO_EXTICRx, EXTI, Port C, Port B and PFIC</strong>.
+    Only touch the pins involved. Falling edge. No debouncing required.
+  </blockquote>
+
+  <p>That phrase "<em>only touch the pins involved</em>" is the reason every GPIO write below is a read-modify-write, not a plain assignment.</p>
+
+  <h2 id="decisions">Decisions before any code</h2>
+
+  <div class="kv">
+    <div class="kv-row">
+      <div class="k">PB12 direction</div>
+      <div class="v">Input — we're reading the flip-flop's <code>q̄0</code>. <em>Floating</em> is fine because the flip-flop drives it actively.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">PC4 direction</div>
+      <div class="v">Output — we drive the reset line. <em>Push-pull</em> at the slowest speed (2 MHz) — we just toggle it occasionally.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">EXTI line</div>
+      <div class="v">Line 12 (pin number = line number for GPIO-driven lines 0–15).</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">AFIO_EXTICR slot</div>
+      <div class="v"><code>AFIO_EXTICR4</code> covers lines 12–15. Line 12 sits at bits [3:0]. Code for port B is <code>0001</code>.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">Edge</div>
+      <div class="v">Falling — set <code>EXTI_FTENR</code> bit 12, clear <code>EXTI_RTENR</code> bit 12.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">PFIC IRQ</div>
+      <div class="v">Line 12 is in the shared group <strong>EXTI15_10</strong> = vector 56. That puts it in <code>PFIC_IENR2</code> at bit <code>56 − 32 = 24</code>.</div>
+    </div>
+  </div>
+
+  <h2 id="code">The code, with every magic number explained</h2>
+
+  <p>
+    Here is the same code as the lösningsförslag, with one correction (see the
+    <a href="#bug">PFIC section</a> below). Every literal is annotated so you can
+    reconstruct it on the exam without memorisation.
+  </p>
+
+  <span class="pre-title">app_init for MD307 — annotated</span>
+  <pre><span class="k">void</span> <span class="fn">app_init</span>(<span class="k">void</span>) {
+
+    <span class="c">// ── 1. PC4 as push-pull output (drives the flip-flop's R) ──
+    // CFGLR covers pins 0..7. Pin 4's 4-bit slot is at bit (4*4) = 16.
+    // Field value 0010 = CNF 00 (push/pull) + MODE 10 (output, 2 MHz).</span>
+    *<span class="reg">GPIO_CFGLR</span>(<span class="reg">GPIO_C</span>) &amp;= ~<span class="n">0x000F0000</span>;   <span class="c">// clear pin 4's slot only</span>
+    *<span class="reg">GPIO_CFGLR</span>(<span class="reg">GPIO_C</span>) |=  <span class="n">0x00020000</span>;   <span class="c">// write 0010 there</span>
+
+    <span class="c">// ── 2. PB12 as floating input ──
+    // CFGHR covers pins 8..15. Pin 12's slot is at bit ((12-8)*4) = 16.
+    // Field value 0100 = CNF 01 (floating input) + MODE 00 (input).</span>
+    *<span class="reg">GPIO_CFGHR</span>(<span class="reg">GPIO_B</span>) &amp;= ~<span class="n">0x000F0000</span>;
+    *<span class="reg">GPIO_CFGHR</span>(<span class="reg">GPIO_B</span>) |=  <span class="n">0x00040000</span>;
+
+    <span class="c">// ── 3. Route PB12 → EXTI line 12 ──
+    // EXTICR4 covers lines 12..15. Line 12 is at bits [3:0].
+    // Port code for B = 0001.</span>
+    *<span class="reg">AFIO_EXTICR4</span> &amp;= ~<span class="n">0x000F</span>;             <span class="c">// clear line 12's 4 bits</span>
+    *<span class="reg">AFIO_EXTICR4</span> |=  <span class="n">0x0001</span>;             <span class="c">// port B</span>
+
+    <span class="c">// ── 4. EXTI line 12: enable, falling edge only ──</span>
+    *<span class="reg">EXTI_INTENR</span> |=  (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);        <span class="c">// unmask line 12</span>
+    *<span class="reg">EXTI_RTENR</span>  &amp;= ~(<span class="n">1</span> &lt;&lt; <span class="n">12</span>);        <span class="c">// no rising edge</span>
+    *<span class="reg">EXTI_FTENR</span>  |=  (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);        <span class="c">// trigger on falling edge</span>
+
+    <span class="c">// ── 5. PFIC: enable IRQ 56 (EXTI15_10 shared) ──
+    // Vector 56 → IENR2 (because 56/32 = 1, so the second register), bit 56%32 = 24.</span>
+    *<span class="reg">PFIC_IENR2</span> = (<span class="n">1</span> &lt;&lt; <span class="n">24</span>);
+
+    <span class="c">// (Global mstatus.MIE is usually set elsewhere, once all init is done.)</span>
+}</pre>
+
+  <h2 id="bug">The PFIC line — official answer vs. the vector table</h2>
+
+  <p>
+    The published lösningsförslag writes:
+  </p>
+
+  <pre><span class="k">#define</span> <span class="reg">EXTI2_IRQ</span> <span class="n">24</span>   <span class="c">/* IRQ id from vector table */</span>
+*<span class="reg">PFIC_IENR1</span> |= (<span class="n">1</span> &lt;&lt; <span class="reg">EXTI2_IRQ</span>);</pre>
+
+  <p>
+    That snippet enables bit 24 of <code>IENR1</code>, which is vector 24 = <strong>EXTI2</strong>
+    — the IRQ for EXTI line 2, not line 12. The MD407 half of the same answer
+    uses <code>NVIC_ISER1</code> bit <code>40-32 = 8</code>, which is vector 40 on MD407
+    (the equivalent of EXTI15_10). The two halves <em>should</em> select the same logical
+    group; the MD307 version doesn't.
+  </p>
+
+  <div class="callout gotcha">
+    <span class="badge">Take this to the exam</span>
+    <div>
+      <p>The correct PFIC line for PB12 (= EXTI line 12) is:</p>
+      <pre style="margin: 8px 0;">*<span class="reg">PFIC_IENR2</span> |= (<span class="n">1</span> &lt;&lt; <span class="n">24</span>);   <span class="c">// vector 56 = EXTI15_10
+                                       // 56 / 32 = 1 → IENR<strong>2</strong>
+                                       // 56 % 32 = 24 → bit 24</span></pre>
+      <p>
+        If you encounter the same answer key in marking, raise this as a question. The
+        explanation in <a href="02-pfic.html#mapping">PFIC § Mapping</a> backs you up:
+        every EXTI line in 10..15 funnels through one shared IRQ (vector 56), and IRQs ≥ 32
+        live in IENR2.
+      </p>
+    </div>
+  </div>
+
+  <h2 id="handler">What the handler would look like</h2>
+
+  <p>
+    The question only asks for <code>app_init</code>, but the handler is what makes the
+    setup useful. For PB12 you have to share the handler with anything else on lines
+    10..15:
+  </p>
+
+  <pre><span class="k">void</span> __attribute__((interrupt)) <span class="fn">EXTI15_10_handler</span>(<span class="k">void</span>) {
+
+    <span class="k">if</span> (*<span class="reg">EXTI_INTFR</span> &amp; (<span class="n">1</span> &lt;&lt; <span class="n">12</span>)) {
+
+        <span class="c">// 1) Do the application work — increment a counter, set a flag, …</span>
+        button_press_count++;
+
+        <span class="c">// 2) Reset the flip-flop so we can detect the next press.
+        //    Drive PC4 high briefly, then low again. The rising edge
+        //    on PB12 (q̄0 going back to 1) is masked because we only
+        //    enabled falling edges.</span>
+        *<span class="reg">GPIO_BSHR</span>(<span class="reg">GPIO_C</span>) = (<span class="n">1</span> &lt;&lt; <span class="n">4</span>);     <span class="c">// PC4 = 1 (set)</span>
+        <span class="c">/* short delay if the flip-flop needs it */</span>
+        *<span class="reg">GPIO_BCR</span> (<span class="reg">GPIO_C</span>) = (<span class="n">1</span> &lt;&lt; <span class="n">4</span>);     <span class="c">// PC4 = 0 (clear)</span>
+
+        <span class="c">// 3) Ack the EXTI pending bit — write-1-to-clear</span>
+        *<span class="reg">EXTI_INTFR</span> = (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+    }
+}</pre>
+
+  <div class="callout warn">
+    <span class="badge">Order matters</span>
+    <div>
+      Notice the ack is <em>last</em>. If you ack before pulsing the reset line, a second
+      rapid edge could squeeze in and be lost. In a shared handler, you should also test
+      all the lines you might be serving in this group — the if-block could be one of
+      several.
+    </div>
+  </div>
+
+  <h2 id="variations">Variations the exam could throw at you</h2>
+
+  <table>
+    <thead><tr><th>If the question says…</th><th>…then change</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>"the input is on <strong>PA3</strong>"</td>
+        <td>
+          GPIO: <code>GPIO_CFGLR(GPIO_A)</code>, pin 3 slot at bit 12.<br>
+          AFIO: <code>EXTICR1</code> at bits [15:12], port code <code>0000</code> (PA).<br>
+          PFIC: EXTI3 → IRQ 25, <code>IENR1</code> bit 25.
+        </td>
+      </tr>
+      <tr>
+        <td>"the input is on <strong>PE6</strong>"</td>
+        <td>
+          GPIO: <code>GPIO_CFGLR(GPIO_E)</code>, pin 6 slot at bit 24.<br>
+          AFIO: <code>EXTICR2</code> at bits [11:8], port code <code>0100</code> (PE).<br>
+          PFIC: line 6 is in EXTI9_5 → IRQ 39, <code>IENR2</code> bit 7.
+        </td>
+      </tr>
+      <tr>
+        <td>"the input is on <strong>PD15</strong>"</td>
+        <td>
+          GPIO: <code>GPIO_CFGHR(GPIO_D)</code>, pin 15 slot at bit 28.<br>
+          AFIO: <code>EXTICR4</code> at bits [15:12], port code <code>0011</code> (PD).<br>
+          PFIC: EXTI15_10 → IRQ 56, <code>IENR2</code> bit 24.
+        </td>
+      </tr>
+      <tr>
+        <td>"falling <em>and</em> rising edges"</td>
+        <td>Set <em>both</em> <code>RTENR</code> and <code>FTENR</code> bits. Inside the handler you can read the actual pin level with <code>GPIO_INDR</code> to tell which edge it was.</td>
+      </tr>
+      <tr>
+        <td>"use pull-up input"</td>
+        <td>Field value <code>1000</code> = CNF 10 (input with pull) + MODE 00. Then write <code>1</code> to the pin's bit in <code>GPIO_OUTDR</code> for pull-up, <code>0</code> for pull-down.</td>
+      </tr>
+      <tr>
+        <td>"open-drain output for the reset"</td>
+        <td>PC4 field value <code>0110</code> instead of <code>0010</code>. CNF 01 (open-drain) + MODE 10 (output 2 MHz).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout exam">
+    <span class="badge">Final exam reps</span>
+    <div>
+      <p>Practice this exact sequence until each step takes &lt; 5 seconds:</p>
+      <ol>
+        <li>From the wiring, decide which port + pin is input, which is output.</li>
+        <li>Compute the GPIO config slot (CFGLR/CFGHR + bit offset) and the field value.</li>
+        <li>Compute the AFIO_EXTICR register + offset and the port code.</li>
+        <li>Pick the edge → set/clear in RTENR / FTENR.</li>
+        <li>Look up the IRQ in the vector table → divide by 32 → pick IENRn / bit.</li>
+        <li>Mention the handler must clear <code>EXTI_INTFR</code> by writing 1.</li>
+      </ol>
+      Six lines. If you can do that mechanically you've made this whole class of question
+      free points.
+    </div>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="03-exti.html">EXTI external interrupts</a>
+    <a class="next" href="index.html">Back to overview</a>
+  </div>
+
+</main>
+</body>
+</html>

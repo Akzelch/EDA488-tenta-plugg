@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 · EXTI — external pin interrupts — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <a href="01-interrupts.html">CSRs &amp; entry</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html" class="active">EXTI</a>
+    <a href="04-example-exti.html">Exam walkthrough</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">03 · From a pin edge to a handler</div>
+    <h1>EXTI — external pin interrupts</h1>
+    <p class="lede">
+      EXTI is the block that watches GPIO pins for edges and asks PFIC to interrupt the
+      core. Knowing EXTI cold is the entire point of <em class="term">Uppgift 6</em> in the
+      sample exam. This page walks the signal from <em>pin</em> all the way to <em>your handler</em>.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#picture">The signal path</a></li>
+      <li><a href="#lines">23 EXTI lines</a></li>
+      <li><a href="#mux">AFIO_EXTICRn — which pin feeds which line</a></li>
+      <li><a href="#regs">EXTI registers</a></li>
+      <li><a href="#irq">EXTI lines → PFIC IRQs (the shared ones)</a></li>
+      <li><a href="#gpio">GPIO setup the input pin needs</a></li>
+      <li><a href="#handler">The handler — clearing INTFR is mandatory</a></li>
+      <li><a href="#checklist">The 6-step recipe</a></li>
+      <li><a href="#complete">Complete code example</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="picture">The signal path</h2>
+  <p>
+    This is essentially the diagram on Quick Guide page 13, redrawn so the flow is obvious.
+    Every box is something you have to configure correctly or the interrupt does not fire.
+  </p>
+
+  <div class="flow">
+    <div class="node peri"><div class="label">Source</div><div class="name">GPIO pin</div></div>
+    <div class="arrow">→</div>
+    <div class="node peri"><div class="label">Routing</div><div class="name">AFIO_EXTICRn</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">Edge sel</div><div class="name">RTENR / FTENR</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">Pending</div><div class="name">INTFR</div></div>
+    <div class="arrow">→</div>
+    <div class="node ctl"><div class="label">Mask</div><div class="name">INTENR</div></div>
+    <div class="arrow">→</div>
+    <div class="node cpu"><div class="label">Controller</div><div class="name">PFIC</div></div>
+  </div>
+
+  <p>
+    Reading left to right, each block does one job:
+  </p>
+  <ul>
+    <li><span class="bright">GPIO pin</span> — the actual signal. Must be configured as an input (floating, pull-up, or pull-down).</li>
+    <li><span class="bright">AFIO_EXTICR</span> — chooses <em>which port</em>'s pin <code>x</code> drives EXTI line <code>x</code>. PA[12], PB[12], PC[12], PD[12], PE[12] all want EXTI line 12 — only one can have it.</li>
+    <li><span class="bright">Edge detect</span> — <code>RTENR</code> bit set means rising edge counts, <code>FTENR</code> bit set means falling edge counts. Both set = both edges.</li>
+    <li><span class="bright">INTFR</span> — pending flag. Hardware sets it when an enabled edge arrives. Your handler clears it by writing <em>1</em> to it.</li>
+    <li><span class="bright">INTENR</span> — per-line mask. Only enabled lines forward the request to PFIC.</li>
+  </ul>
+
+  <h2 id="lines">23 EXTI lines</h2>
+  <p>
+    EXTI has lines 0–22. The first 16 (0–15) are connected to the matching pin number on
+    any of the GPIO ports — but only one port at a time, chosen by AFIO. Lines 16–22 are
+    fixed-function internal sources (e.g. RTC alarm, USB wakeup).
+  </p>
+
+  <table>
+    <thead><tr><th>Line</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">0–15</td><td>GPIO pin <em>n</em> on whichever port AFIO has selected</td></tr>
+      <tr><td class="mono">16</td><td>PVD output (power-voltage detector)</td></tr>
+      <tr><td class="mono">17</td><td>RTC alarm</td></tr>
+      <tr><td class="mono">18</td><td>USB wakeup</td></tr>
+      <tr><td class="mono">19–22</td><td>Ethernet, USB HS wakeup, etc.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="mux">AFIO_EXTICRn — which pin feeds which line</h2>
+
+  <p>
+    The pin → line map is set in four 16-bit-wide register slots in the AFIO block.
+    Each line takes a 4-bit field. The 4-bit value names a port:
+  </p>
+
+  <div class="callout note">
+    <span class="badge">Port codes</span>
+    <div>
+      <code>0000 = PA[x]</code> &nbsp;
+      <code>0001 = PB[x]</code> &nbsp;
+      <code>0010 = PC[x]</code> &nbsp;
+      <code>0011 = PD[x]</code> &nbsp;
+      <code>0100 = PE[x]</code>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Register</th><th>Address</th><th>Covers lines</th><th>Bit field layout</th></tr></thead>
+    <tbody>
+      <tr><td class="mono"><span class="reg">AFIO_EXTICR1</span></td><td class="mono">0x40010008</td><td class="mono">0..3</td><td class="mono">[15:12] L3 · [11:8] L2 · [7:4] L1 · [3:0] L0</td></tr>
+      <tr><td class="mono"><span class="reg">AFIO_EXTICR2</span></td><td class="mono">0x4001000C</td><td class="mono">4..7</td><td class="mono">[15:12] L7 · [11:8] L6 · [7:4] L5 · [3:0] L4</td></tr>
+      <tr><td class="mono"><span class="reg">AFIO_EXTICR3</span></td><td class="mono">0x40010010</td><td class="mono">8..11</td><td class="mono">[15:12] L11 · [11:8] L10 · [7:4] L9 · [3:0] L8</td></tr>
+      <tr><td class="mono"><span class="reg">AFIO_EXTICR4</span></td><td class="mono">0x40010014</td><td class="mono">12..15</td><td class="mono">[15:12] L15 · [11:8] L14 · [7:4] L13 · [3:0] L12</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout tip">
+    <span class="badge">How to compute</span>
+    <div>
+      For pin <em>x</em>:
+      <ul>
+        <li>register: <code>EXTICR(x/4 + 1)</code></li>
+        <li>field offset: <code>(x % 4) * 4</code></li>
+        <li>mask to clear: <code>0xF &lt;&lt; offset</code></li>
+        <li>value to OR in: <code>port_code &lt;&lt; offset</code></li>
+      </ul>
+      Example for <strong>PB12</strong>: register <code>EXTICR4</code>, offset
+      <code>(12 % 4) * 4 = 0</code>, port code <code>0001</code> (= PB). So clear bits 0–3
+      then set them to <code>0x0001</code>.
+    </div>
+  </div>
+
+  <h2 id="regs">EXTI registers — base 0x40010400</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_INTENR</span> — interrupt enable mask</span>
+      <span class="addr">0x40010400 · bit per line</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s8">31 … 24</div>
+      <div class="s2">23</div>
+      <div class="s22">22 … 0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s8 r">reserved</div>
+      <div class="s2 r">·</div>
+      <div class="s22 used">enable per EXTI line (1 = forward to PFIC)</div>
+    </div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_EVENR</span> — event mask</span>
+      <span class="addr">0x40010404</span>
+    </div>
+    <div class="bf-row bits"><div class="s8">31..24</div><div class="s2">23</div><div class="s22">22..0</div></div>
+    <div class="bf-row values"><div class="s8 r">reserved</div><div class="s2 r">·</div><div class="s22 used">event enable (wakeup; separate from interrupts)</div></div>
+    <div class="bf-legend">
+      <span>EVENT path is for waking the core from low-power modes <em>without</em> running a handler. For ordinary interrupt work, leave it 0.</span>
+    </div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_RTENR</span> — rising-edge enable</span>
+      <span class="addr">0x40010408</span>
+    </div>
+    <div class="bf-row bits"><div class="s8">31..24</div><div class="s2">23</div><div class="s22">22..0</div></div>
+    <div class="bf-row values"><div class="s8 r">reserved</div><div class="s2 r">·</div><div class="s22 hl">1 = trigger on 0→1 edge</div></div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_FTENR</span> — falling-edge enable</span>
+      <span class="addr">0x4001040C</span>
+    </div>
+    <div class="bf-row bits"><div class="s8">31..24</div><div class="s2">23</div><div class="s22">22..0</div></div>
+    <div class="bf-row values"><div class="s8 r">reserved</div><div class="s2 r">·</div><div class="s22 hl">1 = trigger on 1→0 edge</div></div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_SWIEVR</span> — software trigger</span>
+      <span class="addr">0x40010410</span>
+    </div>
+    <div class="bf-row bits"><div class="s8">31..24</div><div class="s2">23</div><div class="s22">22..0</div></div>
+    <div class="bf-row values"><div class="s8 r">reserved</div><div class="s2 r">·</div><div class="s22 hl3">write 1 = act as if an edge fired</div></div>
+  </div>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">EXTI_INTFR</span> — pending flag</span>
+      <span class="addr">0x40010414</span>
+    </div>
+    <div class="bf-row bits"><div class="s8">31..24</div><div class="s2">23</div><div class="s22">22..0</div></div>
+    <div class="bf-row values"><div class="s8 r">reserved</div><div class="s2 r">·</div><div class="s22 hl2">1 = edge has occurred. <strong>Write 1 to clear.</strong></div></div>
+    <div class="bf-legend">
+      <span>This is the "<em>pending</em>" bit. If you do not clear it inside the handler, the interrupt re-fires forever.</span>
+    </div>
+  </div>
+
+  <h2 id="irq">EXTI lines → PFIC IRQs (mind the shared ones)</h2>
+
+  <p>
+    Lines 0–4 each have their own dedicated PFIC IRQ. Lines 5–9 all share <em>one</em> IRQ.
+    Lines 10–15 all share <em>another</em>. That has two consequences:
+  </p>
+  <ol>
+    <li>You enable the IRQ for the <em>group</em>, not the individual line.</li>
+    <li>Your shared handler has to read <code>EXTI_INTFR</code> to find out which line actually fired (and clear only that one).</li>
+  </ol>
+
+  <table>
+    <thead><tr><th>EXTI lines</th><th>PFIC IRQ name</th><th>Vector / IRQ #</th><th>Which IENR?</th><th>Bit</th></tr></thead>
+    <tbody>
+      <tr><td>0</td><td>EXTI0</td><td class="mono">22</td><td class="mono">IENR1</td><td class="mono">22</td></tr>
+      <tr><td>1</td><td>EXTI1</td><td class="mono">23</td><td class="mono">IENR1</td><td class="mono">23</td></tr>
+      <tr><td>2</td><td>EXTI2</td><td class="mono">24</td><td class="mono">IENR1</td><td class="mono">24</td></tr>
+      <tr><td>3</td><td>EXTI3</td><td class="mono">25</td><td class="mono">IENR1</td><td class="mono">25</td></tr>
+      <tr><td>4</td><td>EXTI4</td><td class="mono">26</td><td class="mono">IENR1</td><td class="mono">26</td></tr>
+      <tr><td>5–9</td><td>EXTI9_5</td><td class="mono">39</td><td class="mono">IENR2</td><td class="mono">7</td></tr>
+      <tr><td>10–15</td><td>EXTI15_10</td><td class="mono">56</td><td class="mono">IENR2</td><td class="mono">24</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="gpio">GPIO setup the input pin needs</h2>
+  <p>
+    EXTI watches the pin via the input data register. The pin must be configured as an
+    input (not analog, not output). The standard choice for a button or flip-flop output
+    is <em class="term">floating input</em>:
+  </p>
+
+  <table>
+    <thead><tr><th>Pin function</th><th>CNF</th><th>MODE</th><th>4-bit field value</th></tr></thead>
+    <tbody>
+      <tr><td>Analog input</td><td class="mono">00</td><td class="mono">00</td><td class="mono">0000</td></tr>
+      <tr><td>Floating input</td><td class="mono">01</td><td class="mono">00</td><td class="mono">0100</td></tr>
+      <tr><td>Pull-up / pull-down input</td><td class="mono">10</td><td class="mono">00</td><td class="mono">1000 (then write 1/0 to <code>OUTDR</code>)</td></tr>
+      <tr><td>Push-pull output 2 MHz</td><td class="mono">00</td><td class="mono">10</td><td class="mono">0010</td></tr>
+      <tr><td>Open-drain output 2 MHz</td><td class="mono">01</td><td class="mono">10</td><td class="mono">0110</td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    Each pin gets a 4-bit slot in <code>GPIOx_CFGLR</code> (pins 0–7) or
+    <code>GPIOx_CFGHR</code> (pins 8–15). The slot offset is
+    <code>(pin % 8) * 4</code>.
+  </p>
+
+  <div class="callout tip">
+    <span class="badge">Read-modify-write</span>
+    <div>
+      GPIO config registers aren't "set / reset" style — touching one pin's slot requires
+      a real read-modify-write. The Quick-Guide-recommended idiom is:
+      <pre style="margin: 8px 0 0;">*CFG &amp;= ~(0xF &lt;&lt; offset);   // clear that pin's 4 bits
+*CFG |=  (value &lt;&lt; offset); // write the new config</pre>
+      Don't just <code>=</code> the register — you'll wipe every other pin's settings.
+    </div>
+  </div>
+
+  <h2 id="handler">The handler — clearing INTFR is mandatory</h2>
+
+  <p>
+    The two pending bits — one in PFIC (auto-cleared on entry) and one in EXTI (you clear
+    it) — are an easy bug. If you only ack the PFIC side, EXTI still asserts, PFIC re-pends,
+    and the moment you <code>mret</code> you go right back to the handler.
+  </p>
+
+  <pre><span class="k">void</span> __attribute__((interrupt)) <span class="fn">EXTI15_10_handler</span>(<span class="k">void</span>) {
+    <span class="c">/* Discover which line fired — important because lines 10..15 share this handler */</span>
+    <span class="k">unsigned</span> flag = *<span class="reg">EXTI_INTFR</span>;
+
+    <span class="k">if</span> (flag &amp; (<span class="n">1</span> &lt;&lt; <span class="n">12</span>)) {
+        <span class="c">/* Application work for the PB12 edge */</span>
+        ...
+
+        <span class="c">/* Ack — write 1 to the same bit to clear it */</span>
+        *<span class="reg">EXTI_INTFR</span> = (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+    }
+}</pre>
+
+  <p>
+    Notice <code>*EXTI_INTFR = (1 &lt;&lt; 12)</code>, not <code>|=</code>. The register is
+    "write-1-to-clear" — writing 0 to a bit has no effect, so a plain assignment is safe
+    (and faster) than a read-modify-write.
+  </p>
+
+  <h2 id="checklist">The 6-step recipe</h2>
+
+  <ol class="steps">
+    <li>
+      <h3>Configure the GPIO pin as an input</h3>
+      <p>Read-modify-write the 4-bit field in <code>CFGLR</code> (pins 0–7) or <code>CFGHR</code> (pins 8–15). Floating input = field value <code>0100</code>.</p>
+    </li>
+    <li>
+      <h3>Route the pin to its EXTI line via AFIO</h3>
+      <p>Pick <code>AFIO_EXTICR(pin/4 + 1)</code>, clear the 4-bit field at <code>(pin%4)*4</code>, write the port code (PA=0, PB=1, PC=2, PD=3, PE=4).</p>
+    </li>
+    <li>
+      <h3>Choose the edge in EXTI</h3>
+      <p>Set the line's bit in <code>EXTI_RTENR</code> (rising), <code>EXTI_FTENR</code> (falling), or both. Clear the one you don't want — don't leave stale bits.</p>
+    </li>
+    <li>
+      <h3>Unmask the line in EXTI</h3>
+      <p><code>*EXTI_INTENR |= (1 &lt;&lt; line);</code></p>
+    </li>
+    <li>
+      <h3>Enable the IRQ in PFIC</h3>
+      <p>Look up the IRQ in the vector table. Pick <code>PFIC_IENR(IRQ/32 + 1)</code> and set bit <code>IRQ % 32</code>. Lines 10–15 all go through <em>IRQ 56</em> (EXTI15_10), in <code>IENR2</code> bit 24.</p>
+    </li>
+    <li>
+      <h3>Enable global interrupts and write a handler</h3>
+      <p>Set <code>mstatus.MIE</code>. Write the handler as a normal C function with <code>__attribute__((interrupt))</code>. Inside it, clear <code>EXTI_INTFR</code> for the line by writing 1 to its bit.</p>
+    </li>
+  </ol>
+
+  <h2 id="complete">Complete code example — wake on PB12 falling edge</h2>
+
+  <span class="pre-title">Macros (the Quick Guide assumes these exist)</span>
+  <pre><span class="k">#define</span> <span class="reg">GPIOB_CFGHR</span>   ((<span class="k">volatile unsigned</span> *)<span class="n">0x40010C04</span>)
+<span class="k">#define</span> <span class="reg">AFIO_EXTICR4</span>  ((<span class="k">volatile unsigned</span> *)<span class="n">0x40010014</span>)
+<span class="k">#define</span> <span class="reg">EXTI_INTENR</span>   ((<span class="k">volatile unsigned</span> *)<span class="n">0x40010400</span>)
+<span class="k">#define</span> <span class="reg">EXTI_RTENR</span>    ((<span class="k">volatile unsigned</span> *)<span class="n">0x40010408</span>)
+<span class="k">#define</span> <span class="reg">EXTI_FTENR</span>    ((<span class="k">volatile unsigned</span> *)<span class="n">0x4001040C</span>)
+<span class="k">#define</span> <span class="reg">EXTI_INTFR</span>    ((<span class="k">volatile unsigned</span> *)<span class="n">0x40010414</span>)
+<span class="k">#define</span> <span class="reg">PFIC_IENR2</span>    ((<span class="k">volatile unsigned</span> *)<span class="n">0xE000E104</span>)</pre>
+
+  <span class="pre-title">Initialisation</span>
+  <pre><span class="k">void</span> <span class="fn">init_pb12_falling_edge</span>(<span class="k">void</span>) {
+    <span class="c">/* 1) PB12 as floating input.
+          Pin 12 sits in CFGHR; its 4-bit slot is at (12 - 8)*4 = 16. */</span>
+    *<span class="reg">GPIOB_CFGHR</span> &amp;= ~(<span class="n">0xF</span> &lt;&lt; <span class="n">16</span>);
+    *<span class="reg">GPIOB_CFGHR</span> |=  (<span class="n">0x4</span> &lt;&lt; <span class="n">16</span>);  <span class="c">// 0100 = floating input</span>
+
+    <span class="c">/* 2) Route PB12 → EXTI line 12.
+          Line 12 sits in EXTICR4 at offset (12 % 4)*4 = 0. */</span>
+    *<span class="reg">AFIO_EXTICR4</span> &amp;= ~(<span class="n">0xF</span> &lt;&lt; <span class="n">0</span>);
+    *<span class="reg">AFIO_EXTICR4</span> |=  (<span class="n">0x1</span> &lt;&lt; <span class="n">0</span>);   <span class="c">// 0001 = port B</span>
+
+    <span class="c">/* 3) Falling edge only — clear rising, set falling */</span>
+    *<span class="reg">EXTI_RTENR</span> &amp;= ~(<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+    *<span class="reg">EXTI_FTENR</span> |=  (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+
+    <span class="c">/* 4) Unmask EXTI line 12 */</span>
+    *<span class="reg">EXTI_INTENR</span> |= (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+
+    <span class="c">/* 5) Enable PFIC IRQ 56 (EXTI15_10) — that's IENR2 bit 24 */</span>
+    *<span class="reg">PFIC_IENR2</span> = (<span class="n">1</span> &lt;&lt; <span class="n">24</span>);
+
+    <span class="c">/* 6) Global enable (mstatus.MIE) — usually done once at end of all init */</span>
+    <span class="k">asm volatile</span>(<span class="s">"csrsi mstatus, 8"</span>);
+}</pre>
+
+  <span class="pre-title">Handler</span>
+  <pre><span class="k">void</span> __attribute__((interrupt)) <span class="fn">EXTI15_10_handler</span>(<span class="k">void</span>) {
+    <span class="k">if</span> (*<span class="reg">EXTI_INTFR</span> &amp; (<span class="n">1</span> &lt;&lt; <span class="n">12</span>)) {
+        <span class="c">/* application logic for the PB12 edge */</span>
+        ...
+        *<span class="reg">EXTI_INTFR</span> = (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);  <span class="c">// ack — write 1 clears</span>
+    }
+}</pre>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <p>Before opening the Quick Guide, you should be able to say:</p>
+      <ul>
+        <li>For pin <strong>PD7</strong>: which EXTICR? — <code>EXTICR2</code>, field at bit <code>(7%4)*4 = 12</code>, code <code>0011</code>.</li>
+        <li>For pin <strong>PE9</strong>: which PFIC IRQ? — EXTI9_5, IRQ 39, <code>IENR2</code> bit 7.</li>
+        <li>For pin <strong>PA0</strong>: which PFIC IRQ? — EXTI0, IRQ 22, <code>IENR1</code> bit 22.</li>
+        <li>Two things you must do in the handler? — Ack EXTI (<code>INTFR</code> write 1) <em>and</em> the actual application work.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="02-pfic.html">PFIC controller</a>
+    <a class="next" href="04-example-exti.html">Exam walkthrough</a>
+  </div>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 · Exception mechanism &amp; CSRs — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 interrupts</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <a href="01-interrupts.html" class="active">CSRs &amp; entry</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam walkthrough</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">01 · The CPU side of an interrupt</div>
+    <h1>The exception mechanism &amp; CSRs</h1>
+    <p class="lede">
+      What hardware does the instant an interrupt fires, which registers it touches,
+      and how <code>mret</code> puts everything back. This page is just the CPU. The PFIC
+      and EXTI come later — they only matter <em>after</em> you understand what's being delivered to.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#vocab">Sync vs async, precise vs imprecise</a></li>
+      <li><a href="#vectors">Vector numbers &amp; the vector table</a></li>
+      <li><a href="#mstatus"><code>mstatus</code> — global enable and saved state</a></li>
+      <li><a href="#mtvec"><code>mtvec</code> — where the handler lives (and the WCH twist)</a></li>
+      <li><a href="#mepc"><code>mepc</code> — where to return</a></li>
+      <li><a href="#mcause"><code>mcause</code> — why we're here</a></li>
+      <li><a href="#mtval"><code>mtval</code> — extra info</a></li>
+      <li><a href="#gintenr"><code>gintenr</code> — user-mode global enable</a></li>
+      <li><a href="#sequence">Entry sequence, step by step</a></li>
+      <li><a href="#exit">Exit with <code>mret</code></a></li>
+      <li><a href="#patterns">Common code patterns</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="vocab">Sync vs async, precise vs imprecise</h2>
+  <p>
+    RISC-V calls everything that diverts the PC an <em class="term">exception</em>
+    (<span class="sv">undantag</span>). The Quick Guide splits them along two axes —
+    these aren't terminology for its own sake, they tell you what <code>mepc</code> means and
+    how repeatable the bug is going to be.
+  </p>
+
+  <table>
+    <thead><tr><th>Axis</th><th>Meaning</th><th>Typical examples</th></tr></thead>
+    <tbody>
+      <tr><td><span class="bright">Synchronous</span></td><td>Caused by an instruction. Repeatable — re-run the same code, same result.</td><td>illegal instruction, <code>ecall</code>, breakpoint, misaligned address</td></tr>
+      <tr><td><span class="bright">Asynchronous</span></td><td>Caused by an outside event. Timing depends on the world.</td><td>SysTick tick, EXTI pin edge, NMI</td></tr>
+      <tr><td><span class="bright">Precise</span></td><td>The faulting instruction either fully completed or didn't start. Clean recovery.</td><td>most exceptions, all external interrupts on MD307</td></tr>
+      <tr><td><span class="bright">Imprecise</span></td><td>The fault was discovered mid-instruction. You can't restart cleanly.</td><td>load/store bus errors (mcause 5, 7)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout note">
+    <span class="badge">Why you care</span>
+    <div>
+      The <code>mepc</code> register holds different things in different cases:
+      <ul>
+        <li>For an <em>interrupt</em>: <code>mepc</code> = address of the <em>next</em> instruction (the one that <em>would</em> have run next). You return to it directly with <code>mret</code>.</li>
+        <li>For a <em>trap</em>: <code>mepc</code> = address of the <em>offending</em> instruction. If you want to skip it (e.g. to handle an illegal instruction by emulating it), you need to add 4 yourself before <code>mret</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="vectors">Vector numbers &amp; the vector table</h2>
+  <p>
+    Every cause of exception has a fixed <em class="term">vector number</em>. The first 16
+    are CPU-internal (reset, NMI, hard fault, the <code>ecall</code>s, breakpoint, SysTick, SWI).
+    Vectors 16–255 are <em class="term">external interrupts</em> from peripherals.
+  </p>
+
+  <table>
+    <thead><tr><th>Vector</th><th>Name</th><th>What raises it</th><th>Sync?</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">2</td><td>NMI</td><td>Non-maskable hardware fault</td><td>async</td></tr>
+      <tr><td class="mono">3</td><td>HardFault</td><td>Unrecoverable error (illegal address, illegal instruction, etc.)</td><td>sync</td></tr>
+      <tr><td class="mono">5</td><td>Ecall-M</td><td><code>ecall</code> executed in M-mode</td><td>sync</td></tr>
+      <tr><td class="mono">8</td><td>Ecall-U</td><td><code>ecall</code> executed in U-mode</td><td>sync</td></tr>
+      <tr><td class="mono">9</td><td>Breakpoint</td><td><code>ebreak</code> instruction</td><td>sync</td></tr>
+      <tr><td class="mono">12</td><td>SysTick</td><td>SYSTICK counter reached its compare value</td><td>async</td></tr>
+      <tr><td class="mono">14</td><td>SWI</td><td>Software-triggered interrupt</td><td>sync</td></tr>
+      <tr><td class="mono">16–255</td><td>peripherals</td><td>WWDG, EXTI lines, USART, DMA, timers …</td><td>async</td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    The vector table itself is just a chunk of memory at <code>mtvec.BASE</code>. What's
+    actually stored there depends on the MODE bits in <code>mtvec</code> — see below.
+  </p>
+
+  <h2 id="mstatus"><code>mstatus</code> — global enable &amp; saved state (CSR 0x300)</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">mstatus</span> — only the bits that matter here</span>
+      <span class="addr">CSR 0x300 · MRW (M-mode only)</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s17">31 … 15</div>
+      <div class="s2">14:13</div>
+      <div class="s3">12:11</div>
+      <div class="s3">10:8</div>
+      <div class="s1">7</div>
+      <div class="s3">6:4</div>
+      <div class="s1">3</div>
+      <div class="s3">2:0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s17 r">reserved</div>
+      <div class="s2 hl">FPUS</div>
+      <div class="s3 hl3">MPP</div>
+      <div class="s3 r">·</div>
+      <div class="s1 hl2">MPIE</div>
+      <div class="s3 r">·</div>
+      <div class="s1 used">MIE</div>
+      <div class="s3 r">·</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>MIE</strong> machine interrupt enable (the global gate)</span>
+      <span><strong>MPIE</strong> previous MIE — saved when an interrupt fires</span>
+      <span><strong>MPP</strong> previous privilege — restored by <code>mret</code></span>
+      <span><strong>FPUS</strong> floating-point unit state (00 disabled, 01 init, 10 clean, 11 dirty)</span>
+    </div>
+  </div>
+
+  <div class="kv">
+    <div class="kv-row">
+      <div class="k">MIE = 1</div>
+      <div class="v">Interrupts can be delivered to the core. Set this once during boot, after every peripheral has been configured.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">MIE = 0</div>
+      <div class="v">Global mask is on — no asynchronous interrupts get through. NMI and traps still fire (they ignore MIE).</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">When an interrupt fires</div>
+      <div class="v">Hardware copies <code>MIE → MPIE</code>, then sets <code>MIE = 0</code>. That's why ISRs don't re-enter by default.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k"><code>mret</code></div>
+      <div class="v">Copies <code>MPIE → MIE</code> and <code>MPP → current privilege</code>. Atomically un-masks interrupts while jumping back.</div>
+    </div>
+    <div class="kv-row">
+      <div class="k">FPUS</div>
+      <div class="v">Must be ≠ 00 before the program executes any <code>f*</code> instruction. Otherwise: illegal-instruction trap.</div>
+    </div>
+  </div>
+
+  <h2 id="mtvec"><code>mtvec</code> — where the handler lives (CSR 0x305)</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">mtvec</span></span>
+      <span class="addr">CSR 0x305 · MRW</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s23">31 … 2</div>
+      <div class="s2">·</div>
+      <div class="s7">1:0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s23 used">BASE — 4-byte-aligned handler/table address</div>
+      <div class="s2 r">·</div>
+      <div class="s7 hl">MODE</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>BASE</strong> shifted left 2 — must be word-aligned</span>
+      <span><strong>MODE</strong> picks how BASE is used (see below)</span>
+    </div>
+  </div>
+
+  <p>The four MODE values change what BASE points to:</p>
+
+  <table>
+    <thead><tr><th>MODE</th><th>Meaning</th><th>What happens on interrupt</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="mono">0 (00)</td>
+        <td>RISC-V <em>uniform</em></td>
+        <td><code>PC ← BASE</code>. One handler for <em>all</em> exceptions — your code reads <code>mcause</code> and dispatches manually.</td>
+      </tr>
+      <tr>
+        <td class="mono">1 (01)</td>
+        <td>RISC-V <em>vectored</em></td>
+        <td><code>PC ← BASE + vec×4</code>. The table holds actual <em>code</em> — typically a single <code>jal</code> per slot.</td>
+      </tr>
+      <tr>
+        <td class="mono">2 (10)</td>
+        <td>reserved</td>
+        <td>Don't use.</td>
+      </tr>
+      <tr>
+        <td class="mono">3 (11)</td>
+        <td>WCH-specific</td>
+        <td><code>PC ← M[BASE + vec×4]</code>. The table holds <em>pointers</em>. Each slot is a 32-bit address of a handler function.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <span class="badge">Default on MD307</span>
+    <div>
+      The labs and the <code>dbg307</code> startup use <strong>MODE = 3 (WCH)</strong>. That's
+      why you can write your handler as a normal C function and its address is just
+      dropped into the table at the right offset — the CPU follows the pointer for you.
+      Knowing the mode matters because the vector table layout (code vs. pointer) is different
+      and the relocated vector area in the dbg307 memory map sits at
+      <code>0x2001 C000</code>–<code>0x2001 C3FF</code> for this reason.
+    </div>
+  </div>
+
+  <h2 id="mepc"><code>mepc</code> — where to return (CSR 0x341)</h2>
+  <p>
+    The instant an exception fires, hardware writes the appropriate return address into
+    <code>mepc</code>. <code>mret</code> later reads it back into the PC.
+  </p>
+  <table>
+    <thead><tr><th>Exception type</th><th>What <code>mepc</code> holds</th></tr></thead>
+    <tbody>
+      <tr><td>Interrupt (asynchronous)</td><td>Address of the instruction that <em>would</em> have run next — return there and you've lost nothing.</td></tr>
+      <tr><td>Trap (synchronous)</td><td>Address of the instruction that <em>caused</em> the trap. If you want to skip it, add 4 yourself.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="mcause"><code>mcause</code> — why we're here (CSR 0x342)</h2>
+
+  <div class="bitfield">
+    <div class="bitfield-title">
+      <span><span class="reg">mcause</span></span>
+      <span class="addr">CSR 0x342 · MRW</span>
+    </div>
+    <div class="bf-row bits">
+      <div class="s1">31</div>
+      <div class="s23">30 … 8</div>
+      <div class="s8">7 … 0</div>
+    </div>
+    <div class="bf-row values">
+      <div class="s1 hl3">I</div>
+      <div class="s23 used">EXCEPTION CODE (high)</div>
+      <div class="s8 used">code</div>
+    </div>
+    <div class="bf-legend">
+      <span><strong>bit 31 = 1</strong> asynchronous (interrupt). Code = vector number (12 = SysTick, 22 = EXTI0, …).</span>
+      <span><strong>bit 31 = 0</strong> synchronous (trap). Code names a specific fault (0 = illegal instr addr, 2 = illegal instruction, 8 = ecall-U, 11 = ecall-M, …).</span>
+    </div>
+  </div>
+
+  <div class="callout tip">
+    <span class="badge">Trick</span>
+    <div>
+      In a one-handler-for-everything design (<code>mtvec.MODE = 0</code>) the first thing
+      you do is <code>csrr t0, mcause</code> and then dispatch on bit 31 (interrupt vs trap)
+      and the lower bits (which one).
+    </div>
+  </div>
+
+  <h2 id="mtval"><code>mtval</code> — extra info (CSR 0x343)</h2>
+  <p>
+    Optional companion to <code>mcause</code>. The hardware writes context that helps you
+    diagnose <em>this</em> exception:
+  </p>
+  <ul>
+    <li>Breakpoint → address of the breakpoint.</li>
+    <li>Memory fault → the offending address.</li>
+    <li>Illegal instruction → the offending opcode.</li>
+    <li>Anything else → 0.</li>
+  </ul>
+
+  <h2 id="gintenr"><code>gintenr</code> — user-mode global enable (CSR 0x800, vendor)</h2>
+  <p>
+    A WCH addition. <code>mstatus.MIE</code> is M-mode only — code in U-mode can't
+    touch it. <code>gintenr</code> is a U-mode-writable shadow you can use to build a
+    <em class="term">critical section</em> in user code:
+  </p>
+  <pre class="mono"><span class="c">// Inside a U-mode function. Briefly mask interrupts while updating shared state.</span>
+<span class="k">unsigned</span> old;
+<span class="k">asm volatile</span>(<span class="s">"csrrci %0, gintenr, 1"</span> : <span class="s">"=r"</span>(old));   <span class="c">// disable + save old</span>
+<span class="c">/* … critical work …</span>
+<span class="k">asm volatile</span>(<span class="s">"csrw gintenr, %0"</span> :: <span class="s">"r"</span>(old));         <span class="c">// restore</span></pre>
+  <p>NMI and traps still fire regardless — <code>gintenr</code> only gates ordinary interrupts.</p>
+
+  <h2 id="sequence">Entry sequence — what hardware does</h2>
+  <p>The moment an enabled interrupt arrives, all of the following happen <em>atomically</em> in hardware before your handler's first instruction runs:</p>
+
+  <ol class="steps">
+    <li>
+      <h3>Finish the current instruction (for precise interrupts)</h3>
+      <p>The pipeline drains. <code>mepc</code> is set to the address of the <em>next</em> instruction (interrupt) or the <em>current</em> one (trap).</p>
+    </li>
+    <li>
+      <h3>Write <code>mcause</code></h3>
+      <p>Bit 31 = 1 for interrupt, 0 for trap. Lower bits = vector number / exception code. <code>mtval</code> gets extra context.</p>
+    </li>
+    <li>
+      <h3>Save and mask interrupts</h3>
+      <p><code>mstatus.MPIE ← mstatus.MIE</code>, then <code>mstatus.MIE ← 0</code>. New interrupts can't pre-empt this one unless you re-enable explicitly.</p>
+    </li>
+    <li>
+      <h3>Save the privilege level</h3>
+      <p><code>mstatus.MPP ← current privilege</code> (00 = U, 11 = M). Privilege switches to M-mode.</p>
+    </li>
+    <li>
+      <h3>Jump via <code>mtvec</code></h3>
+      <p>With <code>MODE = 3</code> (the default on MD307): <code>PC ← M[mtvec.BASE + vec×4]</code>. The CPU loads the pointer out of the vector table and jumps to your C handler.</p>
+    </li>
+  </ol>
+
+  <div class="callout gotcha">
+    <span class="badge">Note</span>
+    <div>
+      Hardware does <strong>not</strong> push registers for you. That's the calling
+      convention's problem. A C handler compiled with <code>__attribute__((interrupt))</code>
+      gets a prologue that saves every caller-saved register that the function touches
+      and uses <code>mret</code> for the return. Without that attribute you have to do it by hand
+      — or you'll quietly clobber the interrupted program's <code>a0</code>, <code>t0</code>, etc.
+    </div>
+  </div>
+
+  <h2 id="exit">Exit with <code>mret</code></h2>
+  <p>One instruction. Three effects:</p>
+  <ol>
+    <li><code>PC ← mepc</code> — jump back to where we left off.</li>
+    <li><code>mstatus.MIE ← mstatus.MPIE</code> — restore the global interrupt enable.</li>
+    <li>privilege ← <code>mstatus.MPP</code> — restore U/M mode.</li>
+  </ol>
+
+  <p>That's why the compiler ends every interrupt handler with <code>mret</code> rather than the regular <code>ret</code>: <code>ret</code> only does step 1.</p>
+
+  <h2 id="patterns">Common code patterns</h2>
+
+  <h3>Globally enable interrupts after init</h3>
+  <pre><span class="c">/* M-mode — set MIE bit 3 in mstatus */</span>
+<span class="k">asm volatile</span>(<span class="s">"csrsi mstatus, 8"</span>);   <span class="c">// csrrsi zero, mstatus, 0x8</span></pre>
+
+  <h3>Disable globally (M-mode)</h3>
+  <pre><span class="k">asm volatile</span>(<span class="s">"csrci mstatus, 8"</span>);</pre>
+
+  <h3>Read <code>mcause</code> in a unified handler</h3>
+  <pre><span class="k">unsigned</span> cause;
+<span class="k">asm volatile</span>(<span class="s">"csrr %0, mcause"</span> : <span class="s">"=r"</span>(cause));
+<span class="k">if</span> (cause &amp; <span class="n">0x80000000U</span>) {
+    <span class="c">/* interrupt */</span>
+    <span class="k">unsigned</span> vec = cause &amp; <span class="n">0x7FFFFFFFU</span>;
+    <span class="c">/* dispatch on vec */</span>
+} <span class="k">else</span> {
+    <span class="c">/* synchronous trap */</span>
+}</pre>
+
+  <h3>C handler skeleton (vectored / MODE=3)</h3>
+  <pre><span class="c">/* The compiler emits the right save/restore + mret because of the attribute. */</span>
+<span class="k">void</span> __attribute__((interrupt)) <span class="fn">EXTI15_10_handler</span>(<span class="k">void</span>) {
+    <span class="c">/* 1. ack the source — clear the EXTI pending bit (see page 03) */</span>
+    *EXTI_INTFR = (<span class="n">1</span> &lt;&lt; <span class="n">12</span>);
+    <span class="c">/* 2. application work */</span>
+}</pre>
+
+  <div class="callout exam">
+    <span class="badge">Exam check</span>
+    <div>
+      <p>You should be able to answer these without lookup:</p>
+      <ul>
+        <li><em>What gets saved on entry?</em> — mcause, mepc, mtval, MIE→MPIE, current privilege→MPP.</li>
+        <li><em>What does <code>mret</code> do?</em> — Restores PC from mepc, MIE from MPIE, privilege from MPP.</li>
+        <li><em>Why does <code>mtvec.MODE = 3</code> matter on MD307?</em> — Vector table holds pointers, so you can use plain C functions as handlers.</li>
+        <li><em>Difference between interrupt and trap in <code>mepc</code>?</em> — Interrupt = next instr, trap = the offending one.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="index.html">Overview</a>
+    <a class="next" href="02-pfic.html">PFIC controller</a>
+  </div>
+
+</main>
+</body>
+</html>
