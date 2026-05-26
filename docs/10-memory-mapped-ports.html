@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10 · Memory-mapped ports — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+    <span class="navsep"></span>
+    <a href="09-exam-patterns.html">Patterns</a>
+    <a href="10-memory-mapped-ports.html" class="active">Ports</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">10 · The Uppgift-4 pattern</div>
+    <h1>Memory-mapped ports — struct, bitfield, union</h1>
+    <p class="lede">
+      Every exam in the dataset contains one long-answer question of the form: "an external
+      peripheral lives at address <code>0xFF600000</code>, here is its register table — show
+      macro definitions, a typedef, and bitfields for the control register." The
+      <em class="term">how</em> changes; the <em class="term">shape</em> does not. This page is the
+      recipe.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#three">Three deliverables, always</a></li>
+      <li><a href="#macros">1 · Per-register macros</a></li>
+      <li><a href="#struct">2 · The typedef struct</a></li>
+      <li><a href="#bitfields">3 · Bitfields for the control register</a></li>
+      <li><a href="#union">When to reach for a union</a></li>
+      <li><a href="#walkthrough">Worked example — the DMA port</a></li>
+      <li><a href="#checklist">Checklist before you hand it in</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="three">Three deliverables, always</h2>
+  <p>The Uppgift-4 question typically has a) b) c) sub-parts, in this order:</p>
+  <ol>
+    <li><strong class="bright">Macros</strong> — one <code>#define</code> per register, casting the absolute address to a pointer of the correct width. Used for register-by-register access.</li>
+    <li><strong class="bright">Typedef struct</strong> — one C struct whose fields line up exactly with the register offsets. Used for grouped, named access via a pointer.</li>
+    <li><strong class="bright">Bitfields</strong> — a struct (or part of the above struct) that lets each individual control bit be referred to by name.</li>
+  </ol>
+
+  <div class="callout note">
+    <span class="badge">The three idioms are complementary</span>
+    <div>
+      Macros give a flat, register-by-register view. The typedef struct gives a grouped view via
+      a pointer. Bitfields give per-bit access inside one register. A complete answer shows all
+      three, picking the right one for each part of the question.
+    </div>
+  </div>
+
+  <h2 id="macros">1 · Per-register macros</h2>
+  <p>Pattern:</p>
+<pre><code>#define REG_NAME ((volatile unsigned <em>WIDTH</em> *) 0x<em>ABSOLUTE_ADDR</em>)</code></pre>
+
+  <ul>
+    <li><code>volatile</code> is mandatory — the compiler must not cache or reorder peripheral accesses.</li>
+    <li><strong class="bright">Width must match the access rules in the spec</strong>. The DMA port says CTRL and STAT need byte access; ADDR_LOW can be word-accessed for the full 32-bit address. So:
+      <ul>
+        <li><code>CTRL</code> → <code>volatile unsigned char *</code></li>
+        <li><code>STAT</code> → <code>volatile unsigned char *</code></li>
+        <li><code>ADDR_LOW</code> when used as 32-bit → <code>volatile unsigned long *</code> aliased to the low-half address</li>
+        <li><code>SIZE</code> → <code>volatile unsigned short *</code></li>
+      </ul>
+    </li>
+    <li>Use the absolute address (base + offset), not a relative offset.</li>
+  </ul>
+
+<pre><code>#define CTRL     ((volatile unsigned char  *) 0xFF600000)
+#define STAT     ((volatile unsigned char  *) 0xFF600001)
+#define CHANNEL  ((volatile unsigned short *) 0xFF600004)
+#define DATA     ((volatile unsigned long  *) 0xFF600008)</code></pre>
+
+  <p>Write to a macro: <code>*CTRL = 5;</code>. Read: <code>x = *DATA;</code>.</p>
+
+  <h2 id="struct">2 · The typedef struct</h2>
+  <p>
+    The struct must match the byte layout of the port exactly. Where the spec leaves gaps, you
+    insert padding fields (call them <code>unused0</code>, <code>unused1</code>, …) so the next
+    real field lands at the right offset.
+  </p>
+
+<pre><code>typedef struct {
+  volatile unsigned char  ctrl;        /* offset 0x00, 1 byte */
+  volatile unsigned char  status;      /* offset 0x01, 1 byte */
+                  short   unused0;     /* pad 0x02..0x03 */
+  volatile unsigned short channel;     /* offset 0x04, 2 bytes */
+                  short   unused1;     /* pad 0x06..0x07 */
+  volatile unsigned long  data;        /* offset 0x08, 4 bytes */
+  volatile unsigned long  ivr;         /* offset 0x0C, 4 bytes */
+} SIGUNIT;</code></pre>
+
+  <p>Reference it through a cast pointer:</p>
+<pre><code>((SIGUNIT *) 0xFF600000)-&gt;data = 0x123;</code></pre>
+
+  <p>or define one macro and dereference:</p>
+<pre><code>#define SIG ((volatile SIGUNIT *) 0xFF600000)
+SIG-&gt;data = 0x123;</code></pre>
+
+  <div class="callout warn">
+    <span class="badge">Two common mistakes</span>
+    <div>
+      <ul>
+        <li>Forgetting padding. If <code>ctrl</code> and <code>status</code> are each 1 byte and <code>channel</code> sits at offset <code>0x04</code>, the compiler will add 2 bytes of implicit padding before <code>channel</code> on most ABIs — but the safe and explicit answer adds it as a named field.</li>
+        <li>Forgetting <code>volatile</code> on register fields. Without it, the compiler can hoist <code>while(SIG-&gt;status &amp; BUSY)</code> out of a loop and the program hangs.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="bitfields">3 · Bitfields for the control register</h2>
+  <p>
+    Bitfields let each control-register field have a name. Declare them in
+    <strong class="bright">LSB-first order</strong> and use <code>:N</code> for the width. Use
+    <code>:0</code> or an unnamed <code>:N</code> for padding.
+  </p>
+
+<pre><code>typedef struct {
+  unsigned int       :2;   /* bits 0..1 reserved */
+  unsigned int RA    :1;   /* bit 2  */
+  unsigned int COL   :5;   /* bits 3..7 */
+  unsigned int ER    :1;   /* bit 8  */
+  unsigned int RQ    :1;   /* bit 9  */
+  unsigned int       :4;   /* bits 10..13 reserved */
+  unsigned int S1    :1;   /* bit 14 */
+  unsigned int S0    :1;   /* bit 15 */
+} REG0;</code></pre>
+
+  <p>For a multi-byte register split into named fields:</p>
+<pre><code>struct dma_ctrl {
+  volatile unsigned char ex      :1;   /* bit 0 — Execute */
+  volatile unsigned char trig    :3;   /* bits 1..3 — Trigger */
+  volatile unsigned char irqpri  :4;   /* bits 4..7 — IRQ priority */
+};</code></pre>
+
+  <p>And combine in one struct for a whole port:</p>
+<pre><code>struct dma {
+  volatile unsigned char ex:1, trig:3, irqpri:4;            /* CTRL  @0x00 */
+  volatile unsigned char busy:1, irq:1, fail:1, failurecode:5; /* STAT @0x01 */
+  unsigned short pad0;                                       /* @0x02..0x03 */
+  union {                                                    /* ADDR @0x04..0x07 */
+    volatile unsigned long  addr;
+    struct {
+      volatile unsigned short addr_low;
+      volatile unsigned short addr_high;
+    };
+  };
+  volatile unsigned short size;                              /* SIZE @0x08 */
+};</code></pre>
+
+  <p>Use it:</p>
+<pre><code>((struct dma *) 0xF0008000)-&gt;addr   = 0x20010000;
+((struct dma *) 0xF0008000)-&gt;size   = 0x24;
+((struct dma *) 0xF0008000)-&gt;trig   = 4;
+((struct dma *) 0xF0008000)-&gt;irqpri = 0xF;
+((struct dma *) 0xF0008000)-&gt;ex     = 1;</code></pre>
+
+  <div class="callout note">
+    <span class="badge">Bitfield gotchas</span>
+    <div>
+      <ul>
+        <li>Bit order: ARM/RISC-V toolchains place the first declared bitfield at the LSB. Declare in the same order as the spec lists from bit 0 upward.</li>
+        <li>Storage unit: every contiguous run of bitfields packs into a base type (<code>unsigned char</code> = 8 bits, <code>unsigned short</code> = 16, <code>unsigned int</code> = 32). Don't span a byte boundary unless the type is wide enough.</li>
+        <li>An unnamed <code>:0</code> forces the next bitfield to start at the next storage-unit boundary.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="union">When to reach for a union</h2>
+  <p>
+    Some ports expose the same address with two views — a 32-bit XREG that can also be read as
+    two 16-bit halves XHIGH/XLOW. Use a <code>union</code> to give both names:
+  </p>
+
+<pre><code>struct port {
+  unsigned long creg;          /* @0x00 */
+  union {                      /* @0x04 — same four bytes, two views */
+    unsigned long xreg;
+    struct {
+      unsigned short xlow;     /* bits  0..15 */
+      unsigned short xhigh;    /* bits 16..31 */
+    };
+  };
+};
+
+((volatile struct port *) 0xFF000000)-&gt;xreg  = 0xDEADBEEF;
+((volatile struct port *) 0xFF000000)-&gt;xhigh = 0xCAFE;</code></pre>
+
+  <p>
+    The anonymous nested struct inside the union lets you write <code>p-&gt;xhigh</code> directly,
+    without a wrapper name.
+  </p>
+
+  <h2 id="walkthrough">Worked example — the DMA port (Uppgift 5 / 2023-08, Uppgift 4 / 2025-03)</h2>
+  <p>The spec:</p>
+  <table>
+    <thead><tr><th>Offset</th><th>Register</th><th>Access</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>0x00</td><td>CTRL</td><td>byte</td><td>EX:1, TRIG:3, IRQPRI:4</td></tr>
+      <tr><td>0x02</td><td>STAT</td><td>byte</td><td>BUSY:1, IRQ:1, FAIL:1, FAILURECODE:5</td></tr>
+      <tr><td>0x04</td><td>ADDR_LOW</td><td>word OK</td><td>low 16 of 32-bit ADDR (little endian)</td></tr>
+      <tr><td>0x06</td><td>ADDR_HIGH</td><td>—</td><td>high 16 of ADDR</td></tr>
+      <tr><td>0x08</td><td>SIZE</td><td>—</td><td>number of 1 kB blocks (unsigned)</td></tr>
+    </tbody>
+  </table>
+
+  <p>The required initialisation:</p>
+<pre><code>ADDR    &lt;- 0x20010000
+SIZE    &lt;- 0x24
+TRIG    &lt;- 4
+IRQPRI  &lt;- 0xF
+EX      &lt;- 1</code></pre>
+
+  <p>The full answer:</p>
+<pre><code>struct dma {
+  volatile unsigned char ex:1, trig:3, irqpri:4;
+  volatile unsigned char :0;          /* force STAT to byte 1 — actually byte 2 per spec; */
+                                      /* if spec puts STAT at 0x02 instead of 0x01, insert */
+                                      /* an unsigned char pad here. Always re-check offsets. */
+  volatile unsigned char busy:1, irq:1, fail:1, failurecode:5;
+  unsigned char pad0;                 /* pad to align ADDR at 0x04 */
+  union {
+    volatile unsigned long  addr;
+    struct {
+      volatile unsigned short addr_low;
+      volatile unsigned short addr_high;
+    };
+  };
+  volatile unsigned short size;
+};
+
+#define DMA ((struct dma *) 0xF0008000)
+
+void start_dma(void) {
+  DMA-&gt;addr   = 0x20010000;
+  DMA-&gt;size   = 0x24;
+  DMA-&gt;trig   = 4;
+  DMA-&gt;irqpri = 0xF;
+  DMA-&gt;ex     = 1;          /* writes 1 LAST — starts the transfer */
+}</code></pre>
+
+  <div class="callout warn">
+    <span class="badge">Order of writes matters</span>
+    <div>
+      EX is the start bit. Write it after every other field, never before. The same rule applies
+      to UART transmit-enable, timer counter-enable, and any "go" bit on a port.
+    </div>
+  </div>
+
+  <h2 id="checklist">Checklist before you hand it in</h2>
+  <ul>
+    <li>Every register has the right access width (byte / short / word) as required by the spec.</li>
+    <li><code>volatile</code> is on every register reference.</li>
+    <li>The struct fields are at the right offsets — count bytes from the top, insert padding where the spec leaves gaps.</li>
+    <li>Bitfield order matches the spec (LSB first), widths sum to the storage-unit size.</li>
+    <li>For overlapping wide/narrow access, you used a <code>union</code>.</li>
+    <li>Reserved bits are present as unnamed <code>:N</code> entries — not silently omitted.</li>
+    <li>The example accesses (a sample read or write) compile and use the macro/struct you defined.</li>
+    <li>The "start" / "execute" / "go" bit is written last when there is one.</li>
+  </ul>
+
+  <div class="sources">
+    <h4>About these notes &amp; sources</h4>
+    <ol>
+      <li><span class="src-tag">old-exams/MOP-EDA488 2023-08-18</span> Uppgift 5 — DMA port (basic struct + bitfields).</li>
+      <li><span class="src-tag">old-exams/MOP-2024-03-11</span> Uppgift 4 — GPIO port struct (multiple style options).</li>
+      <li><span class="src-tag">old-exams/MOP-2024-05-31</span> Uppgift 4 — generic port with byte/short/long mix + bitfield sub-part.</li>
+      <li><span class="src-tag">old-exams/MOP-2024-08-23</span> Uppgift 4 — SIGUNIT signal port + bitfield <code>#define</code> alternative.</li>
+      <li><span class="src-tag">old-exams/MOP-2025-03-17</span> Uppgift 4 — DMA port (same archetype as 2023-08, larger weight).</li>
+      <li><span class="src-tag">old-exams/MOP-2025-08-22</span> Uppgift 4 — XREG with union for 32-bit + 2×16-bit halves.</li>
+      <li><span class="src-tag">old-exams/MOP-2026-03-14</span> Uppgift 4 — same archetype, simpler form (status + data).</li>
+    </ol>
+    <p class="disclaimer">
+      The code patterns shown follow the Lösningsförslag style. Field widths and offsets in your
+      answer must always match the specific port spec the exam gives you — there is no "standard"
+      memory-mapped port; each question invents its own.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a href="09-exam-patterns.html">← 09 · Exam patterns</a>
+    <span></span>
+  </div>
+
+</main>
+</body>
+</html>

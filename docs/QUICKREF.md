@@ -5,6 +5,8 @@
 **System clock:** 144 MHz after `dbg_clockinit()`
 **CRITICAL clock trap:** `dbg_clockinit()` enables clocks for GPIOA, GPIOD, GPIOE, TIM6, TIM7, AFIO, USART1. GPIOB and GPIOC require manual RCC_APB2ENR enable.
 **CRITICAL timer trap:** `dbg_delay_ms()` uses TIM7 internally — do not reconfigure TIM7.
+**Exam-pattern catalogue:** see `docs/09-exam-patterns.html` (seven recurring archetypes) and `docs/10-memory-mapped-ports.html` (the Uppgift-4 struct+bitfield+union pattern).
+**Old papers:** `old-exams/*.pdf` are all MD407 (ARM); use them for question shapes only. ARM register names (`GPIOx_MODER`, `NVIC_ISERn`, `STK_LOAD`) must be translated to MD307 equivalents — see the table in `CLAUDE.md`.
 
 ---
 

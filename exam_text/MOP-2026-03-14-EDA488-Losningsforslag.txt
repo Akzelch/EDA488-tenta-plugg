@@ -1,0 +1,997 @@
+
+===== PAGE 1 =====
+Institutionen för data- och informationsteknik  
+CHALMERS TEKNISKA HÖGSKOLA 
+ 
+ 
+Tentamen med lösningsförslag 
+EDA488 Maskinorienterad programmering Z 
+ 
+Lördag 14 mars 2026, kl. 8.30 - 12.30   
+ 
+Examinator 
+Roger Johansson, tel. 772 57 29 
+Kontaktperson under tentamen: 
+Roger Johansson, tel. 772 57 29 
+ 
+Tillåtna hjälpmedel 
+Utgåvor som distribuerats inom ramen för 
+kursen, häftet: 
+• Quick Guide, Laborationsdator 
+MD407 med tillbehör 
+Inget annat än understrykningar (”över-
+strykningar”) får vara införda i detta häfte. 
+ 
+Tabellverk eller miniräknare får ej användas. 
+ 
+Lösningar 
+Anslås senast dagen efter tentamen via 
+kursens hemsida. 
+Granskning 
+Tid och plats anges på kursens hemsida. 
+ 
+Allmänt 
+Uppgifter 1 t.o.m 3 utgörs av flervalsfrågor. 
+Försök först lösa uppgifterna, så som du lärt 
+dig i kursen, jämför sedan med 
+flervalsalternativen och ange det alternativ du 
+anser är korrekt. Högst ett svarsalternativ får 
+anges. Siffror inom parentes anger möjliga 
+poäng på uppgiften. 
+Observera att, bland svarsalternativen finns 
+alternativ som kan ge poängavdrag. Om du är 
+mycket osäker på ditt svar bör du därför i 
+stället välja att avstå.  
+Avge dina flervalssvar på blanketten, längst 
+bak i tentamenstesen. Skicka med denna 
+blankett med dina övriga lösningar.  
+ 
+ 
+För övriga uppgifter gäller: 
+Svar kan avges på svenska eller engelska. 
+Siffror inom parentes anger full poäng på 
+uppgiften.  
+För full poäng krävs att: 
+• redovisningen av svar och lösningar är 
+läslig och tydlig. Ett lösningsblad får 
+endast innehålla redovisningsdelar som 
+hör ihop med en uppgift. 
+• lösningen ej är onödigt komplicerad. 
+• du har motiverat dina val och 
+ställningstaganden 
+• assemblerprogram är utformade enligt de 
+råd och anvisningar som getts under 
+kursen. 
+• C-program är utformade enligt de råd och 
+anvisningar som getts under kursen.  
+I programtexterna skall raderna dras in så 
+att man tydligt ser programmens struktur.  
+ 
+Betygsättning 
+För godkänt slutbetyg på kursen fordras att 
+både tentamen och laborationer är godkända.  
+Maximal poäng är 40 och tentamenspoäng ger 
+slutbetyg enligt: 
+16p ≤ betyg 3 < 24p  ≤  betyg 4 < 32p ≤  betyg 5 
+ 
+ 
+ 
+ 
+
+===== PAGE 2 =====
+Maskinorienterad programmering - Tentamen 14 mars 2026  2(6) 
+ 
+Uppgift 1 (-1..4p) 
+Deklarationerna till höger är givna på 
+"toppnivå".  
+static unsigned char f,c; 
+int a; 
+int foo2(unsigned char); 
+short foo1(unsigned char,int); 
+Vi har nu tilldelningen: 
+a = foo1 ( c, foo2(f) ); 
+Vilken av följande implementeringar i ARM v6-assemblerspråk är korrekt?  
+A 
+B 
+C 
+D 
+ 
+LDR  
+R0,=f 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo2  
+ 
+LDR  
+R0,=c 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo1 
+ 
+SXTH 
+R0,R0 
+LDR  
+R1,=a 
+ 
+STRH 
+R0,[R1]  
+ 
+LDR  
+R0,=f 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo2  
+ 
+LDR  
+R0,=c 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo1 
+ 
+SXTH 
+R0,R0 
+LDR  
+R1,=a 
+ 
+STR  
+R0,[R1]  
+ 
+LDR  
+R0,=f 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+LDR  
+R0,=c 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo1 
+LDR  
+R1,=a 
+ 
+STR  
+R0,[R1] 
+  
+ 
+LDR  
+R0,=f 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+MOV  
+R1,R0  
+ 
+LDR  
+R0,=c 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo1 
+ 
+SXTH 
+R0,R0 
+LDR  
+R1,=a 
+ 
+STR  
+R0,[R1]  
+E 
+F 
+G 
+H 
+ 
+LDR  
+R0,=f 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+MOV  
+R1,R0  
+ 
+LDR  
+R0,=c 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo1 
+LDR  
+R1,=a 
+ 
+STRH 
+R0,[R1]  
+ 
+LDR  
+R0,=f 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+LDR  
+R0,=c 
+ 
+LDR  
+R0,[R0] 
+ 
+BL  
+foo1 
+LDR  
+R1,=a 
+ 
+STRH 
+R0,[R1]  
+ 
+LDR  
+R0,=f 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+MOV  
+R1,R0  
+ 
+LDR  
+R0,=c 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo1 
+ 
+SXTH 
+R0,R0 
+LDR  
+R1,=a 
+ 
+STR  
+R0,[R1] 
+ 
+LDR  
+R0,=f 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo2 
+ 
+MOV  
+R1,R0  
+ 
+LDR  
+R0,=c 
+ 
+LDRB 
+R0,[R0] 
+ 
+BL  
+foo1 
+LDR  
+R1,=a 
+ 
+STR  
+R0,[R1]  
+ 
+Uppgift 2 (-1..4p) 
+En C-funktion f är definierad enligt listningen 
+till höger. 
+Ange det alternativ (A-H) som visar hur 
+funktionen ska kodas i ARM v6 assemblerspråk. 
+int f(short a, short b) { 
+ for(int i=0; i<=a; i++) { b = b + b; } 
+ return b; 
+} 
+ 
+A 
+B 
+C 
+D 
+f: MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BGT  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B    
+_1 
+_2: MOV  
+R0,R1 
+ 
+BX   
+LR 
+f: LDR  
+R0,=a 
+ 
+LDR  
+R0,[R0] 
+ 
+MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BGT  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: MOV  
+R0,R1 
+ 
+BX  
+LR 
+ 
+f: PUSH 
+{LR} 
+ 
+MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BHI  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: MOV  
+R0,R1 
+ 
+POP  
+{LR} 
+ 
+BX  
+LR 
+ 
+f: MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BGT  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2:  
+ 
+BX  
+LR 
+ 
+E 
+F 
+G 
+H  
+f: PUSH 
+{LR} 
+ 
+MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BHI  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: POP  
+{LR} 
+ 
+BX  
+LR 
+ 
+f: LDR  
+R0,=a 
+ 
+LDR  
+R0,[R0] 
+ 
+MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BGT  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: BX  
+LR 
+ 
+f: MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BHI  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: BX  
+LR 
+ 
+f: MOV  
+R3,#0 
+_1: CMP  
+R3,R0 
+ 
+BHI  
+_2 
+ 
+ADD  
+R3,#1 
+ 
+ADD  
+R1,R1 
+ 
+B  
+_1 
+_2: MOV  
+R0,R1 
+ 
+BX  
+LR 
+ 
+ 
+ 
+ 
+
+===== PAGE 3 =====
+Maskinorienterad programmering - Tentamen 14 mars 2026  3(6) 
+ 
+Uppgift 3 (-2..6p) 
+Konstruera en C-funktion som undersöker en parameter med avseende på antalet 0-ställda bitar. 
+Funktionen deklareras: 
+ 
+short bitcheck( unsigned int *p, int * num ); 
+• 
+p är en pekare till det värde som ska undersökas 
+• 
+num är en pekare till en plats dit antalet 0-ställda bitar hos parametern p, ska skrivas 
+Returvärdet för funktionen ska vara skilt från 0 om antalet nollor hos parametern är jämt delbart med 2, annars 
+ska returvärdet vara 0. Sex olika programmerare får i uppgift att implementera funktionen. Resultaten blir 
+likartade men bara en programmerare presterar ett helt korrekt resultat. De olika alternativen finns nedan, 
+ange alternativet med den korrekta lösningen. 
+A 
+B 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+num = 0; 
+ 
+while(*p) 
+ 
+{ 
+ 
+ 
+if( *p ) (num)++; 
+ 
+ 
+*p >>= 1; 
+ 
+} 
+ 
+num = (short) ((sizeof(int) * 8) - num);  
+ 
+return !(num & 1); 
+} 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+*num = 0; 
+ 
+while(*p) 
+ 
+{ 
+ 
+ 
+if( *p & 1 ) (*num)++; 
+ 
+ 
+*p >>= 1; 
+ 
+} 
+ 
+*num = (short) ((sizeof(int) * 8) - *num); 
+ 
+ 
+return !(*num & 1); 
+} 
+C 
+D 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+*num = 0; 
+ 
+while(*p) 
+ 
+{ 
+ 
+ 
+if( *p ) (*num)++; 
+ 
+ 
+*p >>= 1; 
+ 
+} 
+ 
+*num = (short) ((sizeof(int)) - *num); 
+ 
+ 
+return !(*num & 1); 
+} 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+*num = 0; 
+ 
+while(*p) 
+ 
+{ 
+ 
+ 
+if( *p ) (*num)++; 
+ 
+ 
+*p >> 1; 
+ 
+} 
+ 
+*num = (short) ((sizeof(int)) - *num); 
+ 
+ 
+return !(*num & 1); 
+} 
+E 
+F 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+num = 0; 
+ 
+while(p) 
+ 
+{ 
+ 
+ 
+if( p & 1 ) (num)++; 
+ 
+ 
+p >>= 1; 
+ 
+} 
+ 
+num = (short) ((sizeof(int) * 8) - num);  
+ 
+return !(num & 1); 
+} 
+ 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+ 
+ 
+num = 0; 
+ 
+while(p) 
+ 
+{ 
+ 
+ 
+if( p & 1 ) (num)++; 
+ 
+ 
+p >>= 1; 
+ 
+} 
+ 
+num = (short) ((sizeof(int)) - num);  
+ 
+return !(num & 1); 
+} 
+ 
+Uppgift 4 (6p) 
+Följande port som utgör ett gränssnitt mot en yttre periferienhet är placerad på adress 0xFF600000: 
+ 
+Bitarna IRQ och ER ingår alltså i status-delen av registret medan biten RS och bitfältet COLUMN ingår i ctrl-
+delen av registret med offset 0. 
+a) Visa lämpliga makrodefinitioner för referens (åtkomst) av portens register status respektive data. (2p) 
+b) Visa med en typdefinition PORT, hur porten kan avbildas med en struct-definition. 
+Visa speciellt hur delen data då refereras med hjälp av din typdefinition (4p). 
+ 
+
+===== PAGE 4 =====
+Maskinorienterad programmering - Tentamen 14 mars 2026  4(6) 
+ 
+Uppgift 5 (8p) 
+Visa hur man kan implementera icke-blockerande fördröjning via två funktioner:  
+void delay10ms( void ) som initierar en fördröjning om 10 ms, och  
+int delay_is_active( void ) som kontrollerar om fördröjningen är slutförd och i så fall återställer 
+SysTick och returnerar 0, annars returneras 1. Systemets klockfrekvens är 168 MHz. 
+Följande sekvens illustrerar hur funktionerna är tänkta att användas: 
+  … 
+  … 
+  delay10ms(); 
+  … /* Gör något annat */ 
+  … 
+  if( delay_is_active()==0 ) 
+  { 
+    /* 10 ms har passerat … */ 
+  }else{ 
+    /* Väntar fortfarande på fördröjningen */ 
+  } 
+Du får anta att lämpliga makrodefinitioner för registeradresser, STK_CTRL, STK_LOAD och STK_VAL finns 
+givna, och ska använda dessa. 
+ 
+Uppgift 6 (12p) 
+Ett tangentbord för inmatning av sex olika tecken ska konstrueras. Sex stycken återfjädrande omkopplaare 
+ansluts därför till port E hos MD407, på följande sätt: 
+Bit 0-3 kopplas till ingångar, bit 4 och bit 5 kopplas till  utgångar hos 
+port E.  
+Nedtryckta tangenter kan detekteras genom att '1' skrivs till någon av bit 
+4 eller bit 5, därefter avläses bit 3-bit 1. För att detta ska vara tillförlitligt 
+måste dessa bitars ingångar förses med "pull-down" samtidigt som 
+utgångarna ska vara "push-pull". Metoden kallas koincidensavsökning. 
+Kretsen kan också användas för att känna av en tangentnedtryckning 
+med hjälp av avbrott. För detta kopplas kolumnerna till en NOR-grind, 
+vars utgång är kopplad till bit 0 hos port E, denna måste ha "pull-up".  
+Anm: Vi påminner om NOR-grindens funktion: utsignalen är '1' så länge 
+alla ingångar är '0'. Då någon av ingångarna blir '1' blir utsignalen '0'. 
+Utgå från att följande makrodefinitioner är gjorda och använd dom. 
+#define GPIO_E_MODER 
+ 
+((volatile unsigned int *)0x40021000) 
+#define GPIO_E_OTYPER 
+ 
+((volatile unsigned int *)0x40021004) 
+#define GPIO_E_PUPDR 
+ 
+((volatile unsigned int *)0x4002100C) 
+#define EXTI0_IRQVEC    
+0x2001C058 
+#define SYSCFG_EXTICR1  
+((volatile unsigned short *) 0x40013808) 
+#define EXTI_IMR  
+ 
+ 
+((volatile unsigned int *)0x40013C00) 
+#define EXTI_RTSR       
+((volatile unsigned int *)0x40013C08) 
+#define EXTI_FTSR       
+((volatile unsigned int *)0x40013C0C) 
+#define EXTI_PR         
+((volatile unsigned int *)0x40013C14) 
+#define NVIC_ISER0   
+ 
+((volatile unsigned int *)0xE000E100)  
+a) Visa en initieringsrutin void init( void ) (8p) där: 
+• 
+GPIO modulen initieras för dessa portpinnar. Port E ska initieras för användning med tangentbordet. 
+Bitarna b6 och b7 används inte, observera att endast konfigurationen för des portpinnar som används 
+får ändras vid konfigureringen. 
+• 
+SYSCFG, EXTI och NVIC konfigureras för avbrott via b0. 
+• 
+Avbrottsvektor initieras med adress till avbrottsfunktionen void at_interrupt(void). Antag att 
+vektortabellen börjar på adressen 0x2001C000 i minnet. 
+b)  Visa avbrottsrutinen void at_interrupt( void ) som kontrollerar om avbrott begärts via b0 och i 
+så fall kvitterar avbrottet. (4p) 
+ 
+ 
+
+===== PAGE 5 =====
+Maskinorienterad programmering - Tentamen 14 mars 2026  5(6) 
+ 
+Svarsblankett 
+ 
+Anonym kod 
+ 
+ 
+Maskinorienterad programmering, tentamen flervalsfrågor. 
+ 
+Kryssa i det alternativ du anser vara korrekt, eller avstå. 
+Lämna in denna blankett tillsammans med dina övriga lösningar. 
+ 
+Fråga 
+A 
+B 
+C 
+D 
+E 
+F 
+G 
+H 
+1 
+0 
+1 
+-1 
+0 
+0 
+-1 
+4 
+2 
+2 
+4 
+-1 
+0 
+2 
+0 
+-1 
+1 
+3 
+3 
+0 
+6 
+2 
+1 
+-1 
+-1 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+
+===== PAGE 6 =====
+Maskinorienterad programmering - Tentamen 14 mars 2026  6(6) 
+ 
+Lösningsförslag 
+Uppgift 1 (4p): 
+Svarsalternativ G 
+ 
+LDR  
+R0,=f 
+ 
+@ R0 <- &f 
+ 
+LDRB 
+R0,[R0]  
+@ R0 <- (unsigned char) f 
+ 
+BL  
+foo2 
+ 
+@ R0 <- foo2 (f) 
+ 
+MOV  
+R1,R0 
+ 
+@ R1 <- foo2 (f)  
+ 
+LDR  
+R0,=c 
+ 
+@ R0 <- &c 
+ 
+LDRB 
+R0,[R0]  
+@ R0 <- (unsigned char) c 
+ 
+BL  
+foo1 
+ 
+@ R0 <- foo1 ( c, foo2 (f)) 
+ 
+SXTH 
+R0,R0 
+ 
+@ R0 <- (int) foo1 ( c, d(f))  
+LDR  
+R1,=a 
+ 
+@ R1 <- &a 
+ 
+STR  
+R0,[R1]  
+@ a <- (int) foo1 ( c, foo2 (f)) 
+ 
+Uppgift 2 (-1..4p): 
+Svarsalternativ A 
+@ R0: parameter ’a’ 
+@ R1: parameter ’b’ 
+@ R3: lokal variabel ’i’ 
+f:  MOV   R3,#0    @ i = 0;   
+_1: CMP   R3,R0    @ (i<=a)? 
+    BGT   _2        
+    ADD   R3,#1    @ i++; 
+    ADD   R1,R1    @ b = b+b; 
+    B     _1 
+_2: MOV   R0,R1    @ return b; 
+    BX    LR 
+ 
+Uppgift 3 (-2..6p): 
+Svarsalternativ B 
+short 
+bitcheck( unsigned int *p, int *num) 
+{ 
+/* Vi räknar ettorna, det är enklast… */ 
+ 
+*num = 0; 
+ 
+while(*p) 
+ 
+{ 
+ 
+ 
+if( *p & 1 ) (*num)++; 
+ 
+ 
+*p >>= 1; 
+ 
+} 
+ 
+/* Antal nollor */ 
+ 
+*num = (short) ((sizeof(int) * 8) - *num); 
+ 
+ 
+return !(*num & 1); 
+} 
+ 
+Uppgift 4 (6p): 
+a (2p): 
+#define status  (( unsigned char *) 0xFF600001) 
+#define data  
+(( unsigned long *) 0xFF600008) 
+ 
+b (3+1p): 
+typedef struct{ 
+  unsigned char ctrl; 
+  unsigned char status; 
+  short unused0; 
+  unsigned short channel; 
+  unsigned short unused1; 
+  unsigned long data; 
+  unsigned long ivr; 
+} PORT; 
+Referens: ( (PORT *) (0xFF600000))->data; 
+ 
+Uppgift 5 (8p): 
+void delay10ms( void ) 
+{ 
+ /* SystemCoreClock = 168000000 */ 
+ *STK_CTRL = 0; 
+ *STK_LOAD = ( (1680000) -1 ); 
+ *STK_VAL = 0; 
+ *STK_CTRL = 5; 
+} 
+ 
+int delay_is_active( void ) 
+{ 
+  if(*STK_CTRL & 0x10000 ) 
+  { 
+    *STK_CTRL = 0; 
+    return 0; 
+  } 
+  return 1; 
+} 
+Uppgift 6 (12p) 
+a (8p): 
+#define NVIC_EXTI0_IRQ_BPOS (1<<6) 
+#define EXTI0_IRQ_BPOS    
+(1<<0) 
+void init( void ) 
+{ 
+  *GPIO_E_MODER = 0x55550500; 
+  /* bit 3,2,1 PULL DOWN, Bit 0 Pull up, ty IRQ aktiv låg */ 
+  *GPIO_E_PUPDR = 0x000000A9; 
+  *GPIO_E_OTYPER = 0; 
+ 
+  *SYSCFG_EXTICR &= 0xFFF0;      
+  *SYSCFG_EXTICR |= 0x0004;       
+/* PE0->EXTI0  */  
+  *EXTI_IMR |= EXTI0_IRQ_BPOS;  
+  *EXTI_RTSR &= ~EXTI0_IRQ_BPOS;  
+/* EJ Avbrott på POSITIV flank */ 
+  
+  *EXTI_FTSR |= EXTI0_IRQ_BPOS;  
+/* Avbrott på NEGATIV flank */  
+  *NVIC_ISER0 |= NVIC_EXTI0_IRQ_BPOS; /* Aktivera avbrott i NVIC */ 
+   *((void (**)(void) ) EXTI0_IRQVEC ) = at_interrupt; 
+} 
+b (4p): 
+void at_interrupt( void ) 
+{ 
+  if( *EXTI_PR & EXTI0_IRQ_BPOS ) 
+    *EXTI_PR |= EXTI0_IRQ_BPOS;   /* Återställ avbrott */ 
+} 
+ 

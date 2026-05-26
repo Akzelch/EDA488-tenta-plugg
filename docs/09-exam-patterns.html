@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09 · Exam question patterns — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+    <span class="navsep"></span>
+    <a href="09-exam-patterns.html" class="active">Patterns</a>
+    <a href="10-memory-mapped-ports.html">Ports</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">09 · What the exam asks, year after year</div>
+    <h1>The seven recurring exam archetypes</h1>
+    <p class="lede">
+      Across seven prior EDA488 papers (2023-08 through 2026-03), the structure is stable: roughly
+      seven <em class="term">Uppgift</em>, with the first two or three as multiple-choice questions
+      that carry negative points for wrong answers. The remaining four or five are long-answer C
+      programming tasks against a memory-mapped peripheral. The hardware moved from
+      <strong class="bright">MD407 (ARM)</strong> to <strong class="bright">MD307 (RISC-V)</strong>,
+      but the question shapes did not.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#format">Exam format &amp; scoring</a></li>
+      <li><a href="#archetypes">The seven archetypes</a></li>
+      <li><a href="#mcq-c">MCQ — C bug-spotting tricks</a></li>
+      <li><a href="#mcq-asm">MCQ — ARM assembly tricks (legacy)</a></li>
+      <li><a href="#mcq-data">MCQ — assembler data declarations</a></li>
+      <li><a href="#port">Long-answer — memory-mapped port</a></li>
+      <li><a href="#exti">Long-answer — EXTI + interrupt controller</a></li>
+      <li><a href="#systick">Long-answer — SysTick delay</a></li>
+      <li><a href="#io">Long-answer — GPIO matrix scan / display</a></li>
+      <li><a href="#dflipflop">The "D-flip-flop" Uppgift 6</a></li>
+      <li><a href="#translate">Reading an old MD407 paper as an MD307 student</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="format">Exam format &amp; scoring</h2>
+
+  <table>
+    <thead><tr><th>Detail</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Total points</td><td>40 (16 = 3, 24 = 4, 32 = 5)</td></tr>
+      <tr><td>Question count</td><td>typically 6–7 Uppgift</td></tr>
+      <tr><td>MCQ count</td><td>2–3 (always at the front)</td></tr>
+      <tr><td>MCQ scoring</td><td><span class="mono">(-1..4p)</span>, <span class="mono">(-1..6p)</span>, <span class="mono">(-2..6p)</span> — wrong answer costs points, <span class="sv">avstå</span> (abstain) = 0</td></tr>
+      <tr><td>Aids permitted</td><td>The Quick Guide MD307 only (no calculator, no tables)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout note">
+    <span class="badge">Negative-point rule</span>
+    <div>
+      MCQs include trap answers that look almost right. If you are not at least 75% sure, abstain — a
+      wrong tick is worse than no answer. The point ranges <span class="mono">(-1..4)</span> tell you
+      the worst case.
+    </div>
+  </div>
+
+  <h2 id="archetypes">The seven recurring archetypes</h2>
+
+  <table>
+    <thead>
+      <tr><th>#</th><th>Archetype</th><th>Where it appears</th><th>Skill</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td>
+        <td>ARM v6 ASM translation of a C function (MCQ)</td>
+        <td>Every MD407 paper; <strong class="bright">not</strong> on the MD307 paper</td>
+        <td>Calling convention, sign/zero extension, byte vs word load</td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td>C function bug-spotting (MCQ)</td>
+        <td>Every paper, MD407 and MD307</td>
+        <td>Pointer dereference, bitwise operators, type casts</td>
+      </tr>
+      <tr>
+        <td>3</td>
+        <td>ASM data declarations / array indexing (MCQ)</td>
+        <td>Most MD407 papers</td>
+        <td><span class="mono">.SPACE</span> / <span class="mono">.ALIGN</span>, scaled-index addressing</td>
+      </tr>
+      <tr>
+        <td>4</td>
+        <td>Struct + bitfield for a memory-mapped port</td>
+        <td><strong class="bright">Every</strong> paper, usually the largest single Uppgift (6–10p)</td>
+        <td>typedef with reserved padding, bitfields, union for overlapping access</td>
+      </tr>
+      <tr>
+        <td>5</td>
+        <td>EXTI + NVIC/PFIC interrupt configuration</td>
+        <td>Every paper, 5–12p</td>
+        <td>The 6-step recipe (see <a href="03-exti.html">03 · EXTI</a>)</td>
+      </tr>
+      <tr>
+        <td>6</td>
+        <td>SysTick blocking or non-blocking delay</td>
+        <td>Most papers, 4–8p</td>
+        <td>Control bit pattern, polling COUNTFLAG, real-time clock</td>
+      </tr>
+      <tr>
+        <td>7</td>
+        <td>GPIO matrix keyboard / 7-seg / square wave</td>
+        <td>Most papers, 5–8p</td>
+        <td>Open-drain + pull-up scan, lookup tables, ISR pin-toggling</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="mcq-c">MCQ — C bug-spotting tricks</h2>
+  <p>
+    The recurring template: a function declared <code>bitcheck</code>, <code>apply_bit_mask</code>,
+    <code>ConvertList</code>, or similar is shown in six variants (A–F). Exactly one is correct.
+    The other five differ by a single character or operator that breaks the semantics. The same
+    handful of bugs keep coming back:
+  </p>
+
+  <table>
+    <thead><tr><th>Bug</th><th>Wrong</th><th>Right</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Missing dereference on a pointer parameter</td>
+        <td><code>while(pp)</code></td>
+        <td><code>while(*pp)</code></td>
+        <td><code>pp</code> is the pointer itself — never zero unless NULL. <code>*pp</code> is the data.</td>
+      </tr>
+      <tr>
+        <td>Assign to pointer instead of to its target</td>
+        <td><code>num = retval;</code></td>
+        <td><code>*num = retval;</code></td>
+        <td><code>num = ...</code> only overwrites the local copy of the pointer.</td>
+      </tr>
+      <tr>
+        <td>Shift without assignment</td>
+        <td><code>*p &gt;&gt; 1;</code></td>
+        <td><code>*p &gt;&gt;= 1;</code></td>
+        <td><code>&gt;&gt;</code> alone has no side effect — the result is discarded.</td>
+      </tr>
+      <tr>
+        <td>Bit count vs byte count</td>
+        <td><code>sizeof(int) - num</code></td>
+        <td><code>sizeof(int) * 8 - num</code></td>
+        <td><code>sizeof(int)</code> is 4 (bytes). Multiply by 8 to get bit count.</td>
+      </tr>
+      <tr>
+        <td>Pointer arithmetic in bytes</td>
+        <td><code>cptr += 8;</code></td>
+        <td><code>cptr++;</code></td>
+        <td>For a <code>char*</code>, <code>++</code> already moves by one byte.</td>
+      </tr>
+      <tr>
+        <td>Cast-then-increment confusion</td>
+        <td><code>(unsigned short*)a; ... b += 2;</code></td>
+        <td><code>(unsigned short*)a; ... b += 1;</code></td>
+        <td>A <code>short*</code> increment moves <em>two</em> bytes already; <code>+= 2</code> moves four.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <span class="badge">Strategy</span>
+    <div>
+      Read the function header first to know what should change through the pointer. Then scan
+      each variant for the <code>*</code> on the assignment line. Two-thirds of the time the
+      <code>*</code> position alone tells you the answer.
+    </div>
+  </div>
+
+  <h2 id="mcq-asm">MCQ — ARM assembly tricks (legacy MD407)</h2>
+  <p>
+    This MCQ category is present in every MD407 paper but absent from the MD307
+    Exempeltentamen. If you are preparing for MD307, you can skip the ASM-translation MCQs —
+    but the pointer-and-pointee distinction in the C MCQ still applies.
+  </p>
+
+  <table>
+    <thead><tr><th>ARM bug</th><th>Wrong</th><th>Right</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Word load for byte/short data</td>
+        <td><code>LDR R0, [R1]</code> for a <code>char</code></td>
+        <td><code>LDRB R0, [R1]</code></td>
+        <td><code>LDR</code> reads 4 bytes; for a one-byte field you load garbage from the next three.</td>
+      </tr>
+      <tr>
+        <td>Missing sign extension on a short return</td>
+        <td>(no <code>SXTH</code> after <code>BL f</code>)</td>
+        <td><code>SXTH R0, R0</code></td>
+        <td>The callee returns a 16-bit value in R0; you must sign-extend before storing as int.</td>
+      </tr>
+      <tr>
+        <td>First return clobbered by second argument</td>
+        <td><code>BL d</code> then immediately <code>LDR R0, =c</code></td>
+        <td><code>BL d; MOV R1, R0; LDR R0, =c</code></td>
+        <td><code>d</code>'s return value must be moved to R1 before R0 is overwritten with the next argument.</td>
+      </tr>
+      <tr>
+        <td>Wrong return instruction</td>
+        <td><code>BL LR</code></td>
+        <td><code>BX LR</code></td>
+        <td><code>BL</code> writes LR — exactly what you want to <em>read</em> for the return.</td>
+      </tr>
+      <tr>
+        <td>Address vs contents</td>
+        <td><code>LDR R0, label</code></td>
+        <td><code>LDR R0, =label</code></td>
+        <td>Without <code>=</code> the assembler does a PC-relative load of the word at <em>label</em>, not its address.</td>
+      </tr>
+      <tr>
+        <td>Result left in R1</td>
+        <td>just <code>BX LR</code></td>
+        <td><code>MOV R0, R1; BX LR</code></td>
+        <td>The return value lives in R0, not R1.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="mcq-data">MCQ — assembler data declarations</h2>
+  <p>Given C globals, pick the correct ARM assembly that allocates and aligns the same data.</p>
+
+  <table>
+    <thead><tr><th>Trap</th><th>What looks tempting</th><th>What is correct</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><code>.SPACE</code> takes <em>bytes</em></td>
+        <td><code>vi: .SPACE 100</code> for <code>int vi[100]</code></td>
+        <td><code>vi: .SPACE 400</code></td>
+      </tr>
+      <tr>
+        <td><code>.BYTE N</code> vs <code>.SPACE N</code></td>
+        <td><code>a: .BYTE 2</code> reserves <em>one</em> initialised byte 0x02</td>
+        <td><code>a: .SPACE 2</code> reserves two uninitialised bytes</td>
+      </tr>
+      <tr>
+        <td>Alignment after odd-size variable</td>
+        <td>jumping straight from <code>.BYTE</code> to <code>.WORD</code></td>
+        <td>insert <code>.ALIGN 2</code> first</td>
+      </tr>
+      <tr>
+        <td>Index scaling</td>
+        <td><code>LSL R, #4</code> for <code>int</code> index</td>
+        <td><code>LSL R, #2</code> (×4 = sizeof int)</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="port">Long-answer — memory-mapped port</h2>
+  <p>
+    Every paper contains a task like: "this port at <code>0xFF600000</code> has these registers at
+    these offsets; show macros to access each register, then a typedef <code>struct</code> matching
+    the layout, then bitfields for the control register." See
+    <a href="10-memory-mapped-ports.html">10 · Memory-mapped ports</a> for the full pattern. The
+    common scoring points are:
+  </p>
+  <ul>
+    <li>One macro per register: <code>#define REG ((volatile T *) 0xADDR)</code> with the right width (<code>unsigned char</code>, <code>unsigned short</code>, <code>unsigned long</code>).</li>
+    <li>Reserved padding fields in the struct so the offsets line up — call them <code>unused0</code>, <code>unused1</code>, etc.</li>
+    <li>Bitfield syntax: <code>unsigned int ex:1, trig:3, irqpri:4;</code> in declaration order from the LSB.</li>
+    <li>A <code>union</code> when the same address is reachable both as a wide register and as two narrow halves (e.g. <code>XREG</code> 32-bit ⊕ <code>XHIGH</code>/<code>XLOW</code> 2×16-bit).</li>
+    <li><code>volatile</code> on every register — graders look for it.</li>
+  </ul>
+
+  <h2 id="exti">Long-answer — EXTI + interrupt controller</h2>
+  <p>
+    Same structure each year: configure a pin as input with the right pull, route it through the
+    AFIO (RISC-V) or SYSCFG (ARM) line mux, set the EXTI edge, unmask the EXTI line, enable the
+    correct bit in the interrupt controller, install the vector. Read-modify-write
+    <strong class="bright">only the pins involved</strong> — clobbering unrelated EXTI lines costs
+    points. Follow the 6-step recipe in <a href="03-exti.html">03 · EXTI</a>.
+  </p>
+
+  <h2 id="systick">Long-answer — SysTick delay</h2>
+  <p>Two flavours appear in alternating papers:</p>
+  <ul>
+    <li><strong class="bright">Blocking</strong>: write the period to the load register, set CTRL = 5 (enable + processor clock, no interrupt), spin until the count-flag is set, then stop.</li>
+    <li><strong class="bright">Non-blocking</strong>: a pair of functions <code>delay10ms()</code> and <code>delay_is_active()</code> — the second polls the flag and resets SysTick when it sees the count-flag.</li>
+    <li><strong class="bright">Real-time tick</strong>: install a handler at the SysTick vector, set CTRL = 7 (enable + clock + IRQ), let the ISR count milliseconds.</li>
+  </ul>
+  <p>
+    Period maths: <code>LOAD = (clock_hz × T_seconds) − 1</code>. On MD307: 144 MHz; on MD407 the
+    classic exam used 168 MHz. See <a href="07-systick.html">07 · SysTick</a> for full bit details
+    (the MD307 register layout differs — different control bits, different base address).
+  </p>
+
+  <h2 id="io">Long-answer — GPIO matrix scan / display</h2>
+  <p>
+    A 4×4 keypad on one port, or a 7-segment display on another. The keypad recipe:
+  </p>
+  <ol>
+    <li>Configure rows as <strong class="bright">open-drain outputs</strong> and columns as <strong class="bright">inputs with pull-up</strong>. This is "<span class="sv">kortslutningssäker</span>" (short-circuit-safe): if two keys press at once, the open-drain rows cannot fight each other.</li>
+    <li>Drive one row low at a time (the others remain high-Z = pulled high).</li>
+    <li>Read the columns. Any pressed key in the driven row reads as 0.</li>
+    <li>Repeat for each row, accumulating a 16-bit pattern.</li>
+    <li>Restore all rows to high before returning; XOR the result to invert if the active level is low.</li>
+  </ol>
+  <p>For a 7-segment display, build an 8-entry lookup table of segment bit-patterns and write the indexed value to the data register; gate "out of range" by writing 0 (all segments off).</p>
+
+  <h2 id="dflipflop">The "D-flip-flop" Uppgift 6 archetype</h2>
+  <p>
+    This exact figure appears in four of the seven papers. A D-flip-flop has:
+  </p>
+  <ul>
+    <li><strong>C1</strong> (clock) wired to an output pin on one port (e.g. PC4 or PC8).</li>
+    <li><strong>R</strong> (reset) wired to nothing relevant for the EXTI side.</li>
+    <li><strong>Q</strong> wired to an input pin on another port (e.g. PB12 or PB15), and <strong>that</strong> pin is the EXTI source.</li>
+    <li>Avbrott på <strong>negativ flank</strong>.</li>
+  </ul>
+  <p>The grading targets:</p>
+  <ol>
+    <li>Configure the output pin (push-pull, mode = out) — touching only that pin's bits.</li>
+    <li>Configure the input pin (input, floating or pull-up depending on circuit) — touching only that pin's bits.</li>
+    <li>Route the input pin through the EXTI line mux (<code>AFIO_EXTICR</code> or <code>SYSCFG_EXTICR</code>) — clear the 4-bit field then OR in the port code.</li>
+    <li>Enable the line in <code>EXTI_INTENR</code> / <code>EXTI_IMR</code>.</li>
+    <li>Set <code>FTENR</code> / <code>FTSR</code> for falling edge and clear <code>RTENR</code> / <code>RTSR</code>.</li>
+    <li>Enable the right IRQ in <code>PFIC_IENRn</code> / <code>NVIC_ISERn</code>.</li>
+  </ol>
+  <p>
+    <strong class="bright">Watch the IRQ-to-register arithmetic for EXTI15_10</strong> — it lives in
+    PFIC_IENR2 / NVIC_ISER1 (not the first enable register). The known Lösningsförslag bug in
+    Uppgift 6 of the MD307 Exempeltentamen puts it in the wrong place; see
+    <a href="04-example-exti.html">04 · Uppgift 6 walkthrough</a>.
+  </p>
+
+  <h2 id="translate">Reading an old MD407 paper as an MD307 student</h2>
+  <p>
+    The papers in <code>old-exams/</code> are all written for the ARM Cortex-M4 MD407 board. The
+    question shapes carry over, but every register name, address and IRQ number must be
+    translated.  Quick translation table:
+  </p>
+
+  <table>
+    <thead><tr><th>MD407 (ARM)</th><th>MD307 (RISC-V)</th></tr></thead>
+    <tbody>
+      <tr><td>NVIC</td><td>PFIC</td></tr>
+      <tr><td><code>NVIC_ISER0/1</code></td><td><code>PFIC_IENR1..4</code></td></tr>
+      <tr><td><code>GPIOx_MODER</code> (2 bits/pin)</td><td><code>GPIOx_CFGLR/CFGHR</code> (4 bits/pin)</td></tr>
+      <tr><td><code>GPIOx_OTYPER</code></td><td>encoded inside the CFG nibble</td></tr>
+      <tr><td><code>GPIOx_PUPDR</code></td><td>CFG=10 + <code>OUTDR</code> bit</td></tr>
+      <tr><td><code>SYSCFG_EXTICR1..4</code></td><td><code>AFIO_EXTICR1..2</code></td></tr>
+      <tr><td><code>EXTI_IMR</code></td><td><code>EXTI_INTENR</code></td></tr>
+      <tr><td><code>EXTI_RTSR / FTSR</code></td><td><code>EXTI_RTENR / FTENR</code></td></tr>
+      <tr><td><code>EXTI_PR</code> (W1C)</td><td><code>EXTI_INTFR</code> (W1C)</td></tr>
+      <tr><td>SysTick at <code>0xE000E010</code> (24-bit reload)</td><td>SysTick at <code>0xE000F000</code> (64-bit compare)</td></tr>
+      <tr><td>Vector table at <code>0x2001C000</code></td><td>Vector table at <code>0x00000000</code>, <code>mtvec</code> MODE=3</td></tr>
+      <tr><td>Vector offset = <code>(16 + IRQ) × 4</code></td><td>Vector offset = <code>IRQ × 4</code></td></tr>
+      <tr><td>EXTI0 IRQ = 6 · EXTI15_10 = 40 · TIM7 = 55</td><td>EXTI0 = 22 · EXTI15_10 = 56 · TIM7 = 71</td></tr>
+      <tr><td>Clock 168 MHz (sys), 84 MHz (timer)</td><td>Clock 144 MHz (sys + timer)</td></tr>
+      <tr><td>ARM v6-M Thumb assembly</td><td>RV32IMAC assembly (out of scope on MD307 exam)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <span class="badge">Don't mix conventions</span>
+    <div>
+      Never paste an MD407 register name into an MD307 answer. The graders know the difference
+      and the addresses don't even match the Quick Guide you're allowed to have on the desk.
+    </div>
+  </div>
+
+  <div class="sources">
+    <h4>About these notes &amp; sources</h4>
+    <ol>
+      <li><span class="src-tag">old-exams/</span> Seven Lösningsförslag PDFs spanning 2023-08-18 → 2026-03-14, all MD407 (ARM). Extracted plain text in <code>exam_text/</code>.</li>
+      <li><span class="src-tag">MOP-2026-Exempeltentamen</span> the only MD307 (RISC-V) paper available.</li>
+      <li><span class="src-tag">QuickGuideMD307.pdf</span> verifies the register names and IRQ numbers in the translation table.</li>
+    </ol>
+    <p class="disclaimer">
+      The seven-archetype taxonomy and the MCQ bug catalogue are an inductive summary across the
+      papers above — not part of any official course material. Treat them as a study heuristic, not
+      a guarantee about the next exam.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a href="08-timer.html">← 08 · Timer</a>
+    <a class="next" href="10-memory-mapped-ports.html">10 · Memory-mapped ports →</a>
+  </div>
+
+</main>
+</body>
+</html>
