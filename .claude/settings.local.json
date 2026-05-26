@@ -3,7 +3,13 @@
     "allow": [
       "Bash(python -c \"import PyPDF2\")",
       "Bash(pdfinfo \"QuickGuideMD307.pdf\")",
-      "Bash(grep -nA3 -iE \"systick|STK|interrupt|EXTI|mtvec|IRQVEC|mstatus\" lab3_2/src/assignment.c)"
+      "Bash(grep -nA3 -iE \"systick|STK|interrupt|EXTI|mtvec|IRQVEC|mstatus\" lab3_2/src/assignment.c)",
+      "Bash(python -c \"import pdfplumber; pdf = pdfplumber.open\\('QuickGuideMD307.pdf'\\); [print\\(p.extract_text\\(\\)\\) for p in pdf.pages]\")",
+      "Bash(python -c \"import PyPDF2; r=PyPDF2.PdfReader\\('QuickGuideMD307.pdf'\\); [print\\(r.pages[i].extract_text\\(\\)\\) for i in range\\(len\\(r.pages\\)\\)]\")",
+      "Bash(python -c ' *)",
+      "Bash(python -)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
     ]
   }
 }
