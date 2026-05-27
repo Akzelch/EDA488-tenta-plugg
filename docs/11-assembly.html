@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11 · RISC-V assembly for the exam — MD307</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">EDA488 · <strong>MD307 bare-metal</strong></div>
+  <nav>
+    <a href="index.html">Overview</a>
+    <span class="navsep"></span>
+    <a href="01-interrupts.html">CSRs</a>
+    <a href="02-pfic.html">PFIC</a>
+    <a href="03-exti.html">EXTI</a>
+    <a href="04-example-exti.html">Exam</a>
+    <span class="navsep"></span>
+    <a href="05-gpio.html">GPIO</a>
+    <a href="06-usart.html">USART</a>
+    <span class="navsep"></span>
+    <a href="07-systick.html">SysTick</a>
+    <a href="08-timer.html">Timer</a>
+    <span class="navsep"></span>
+    <a href="09-exam-patterns.html">Patterns</a>
+    <a href="10-memory-mapped-ports.html">Ports</a>
+    <a href="11-assembly.html" class="active">Assembly</a>
+  </nav>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">11 · RISC-V assembly, the way the exam asks it</div>
+    <h1>Assembly you can reconstruct, not memorise</h1>
+    <p class="lede">
+      On the MD307 paper the assembly shows up in two places: the front-of-paper
+      <em class="term">multiple-choice</em> questions — translate a C function to RV32, spot the one
+      correct version of a data declaration — and as a fragment inside the long-answer interrupt
+      tasks (the <strong class="bright">vector table</strong>). You may bring the
+      <strong class="bright">Quick Guide MD307</strong>, so every opcode, pseudo-instruction and
+      directive is already in your hand. What you can't look up is <em>how to read the C, pick the
+      register, and catch the one-character trap</em>. That is this whole chapter.
+    </p>
+  </section>
+
+  <nav class="toc">
+    <h4>On this page</h4>
+    <ol>
+      <li><a href="#what">What the exam actually tests</a></li>
+      <li><a href="#abi">The one idea behind half the points: the register ABI</a></li>
+      <li><a href="#quickguide">Where everything lives in the Quick Guide</a></li>
+      <li><a href="#typed">Pattern A — typed memory access &amp; array indexing</a></li>
+      <li><a href="#data">Pattern B — assembler data declarations</a></li>
+      <li><a href="#pack">Pattern C — bit-packing with shift + OR</a></li>
+      <li><a href="#loop">Pattern D — translating a loop (branch on the complement)</a></li>
+      <li><a href="#calls">Pattern E — function calls: <code>ra</code> and the s-registers</a></li>
+      <li><a href="#vectors">Pattern F — the interrupt vector table in assembly</a></li>
+      <li><a href="#method">A method for the assembly MCQ</a></li>
+      <li><a href="#cheat">One-page cheat sheet</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="what">What the exam actually tests</h2>
+  <p>
+    Three RISC-V practice papers (2024-03-11, 2024-05-31, 2025-03-17) settle the question of
+    <em>what</em> gets asked. The assembly is never "write a whole program" — it is always
+    <strong class="bright">recognition</strong>: six to eight near-identical variants are shown and
+    exactly one is correct, or a short table is to be filled in. The variants differ by a single
+    instruction, a wrong register class, a wrong load width, or a missing stack save. The skills,
+    in order of how often they decide a point:
+  </p>
+
+  <table>
+    <thead><tr><th>Pattern</th><th>Seen in</th><th>The thing being tested</th></tr></thead>
+    <tbody>
+      <tr><td>A · Typed memory access &amp; array index</td><td>2024-03-11 §1a, 2025-03-17 §1b</td><td>load/store <em>width</em> and <em>sign</em> must match the C type; scale the index by <code>sizeof</code></td></tr>
+      <tr><td>B · Data declarations</td><td>2024-03-11 §1b, 2025-03-17 §1a</td><td><code>.space</code> reserves bytes; typed directives <em>initialise</em>; <code>.align</code> places</td></tr>
+      <tr><td>C · Bit-packing</td><td>2024-03-11 §2</td><td><code>slli</code> vs <code>sll</code>, <code>or</code> vs <code>ori</code>, shift direction</td></tr>
+      <tr><td>D · Loop translation</td><td>2025-03-17 §2a, 2024-05-31 §1</td><td>exit on the <em>complement</em> of the C continue-condition; return value in <code>a0</code></td></tr>
+      <tr><td>E · Function calls</td><td>2024-05-31 §3, 2025-03-17 §2b</td><td>save <code>ra</code>; carry values across a <code>call</code> in <em>callee-saved</em> registers</td></tr>
+      <tr><td>F · Vector table</td><td>2024-03-11 §4, §6</td><td><code>.org</code> a jump at <code>IRQ×4</code>; set <code>mtvec</code> mode bits</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout exam">
+    <span class="badge">Scoring</span>
+    <div>
+      The assembly MCQs carry <span class="mono">(−1…6 p)</span>, <span class="mono">(−2…6 p)</span> and
+      similar ranges — a <strong class="bright">wrong tick costs points</strong>, abstaining
+      (<span class="sv">avstå</span>) costs nothing. Because every wrong variant is engineered to look
+      right, treat the method in <a href="#method">§9</a> as a checklist you run before committing.
+    </div>
+  </div>
+
+  <h2 id="abi">The one idea behind half the points: the register ABI</h2>
+  <p>
+    Two of the six patterns (D's return value, all of E) are decided purely by knowing
+    <strong class="bright">which registers survive a function call and which don't</strong>. The
+    Quick Guide prints the whole table; here is the part that earns points, in plain terms.
+  </p>
+
+  <table>
+    <thead><tr><th>Register</th><th>ABI name</th><th>Role</th><th>Survives a <code>call</code>?</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">x0</td><td><span class="reg">zero</span></td><td>constant 0 (writes ignored)</td><td>—</td></tr>
+      <tr><td class="mono">x1</td><td><span class="reg">ra</span></td><td>return address (set by <code>call</code>/<code>jal</code>)</td><td>callee-saved — but <strong class="bright">clobbered by your own <code>call</code></strong></td></tr>
+      <tr><td class="mono">x2</td><td><span class="reg">sp</span></td><td>stack pointer</td><td>callee-saved</td></tr>
+      <tr><td class="mono">x5–x7</td><td><span class="reg">t0–t2</span></td><td>temporaries</td><td><strong class="bright">No — caller-saved</strong></td></tr>
+      <tr><td class="mono">x8, x9</td><td><span class="reg">s0/fp, s1</span></td><td>saved registers</td><td><strong class="bright">Yes — callee-saved</strong></td></tr>
+      <tr><td class="mono">x10–x11</td><td><span class="reg">a0–a1</span></td><td>args <strong>and return values</strong></td><td><strong class="bright">No — caller-saved</strong></td></tr>
+      <tr><td class="mono">x12–x17</td><td><span class="reg">a2–a7</span></td><td>further args</td><td><strong class="bright">No — caller-saved</strong></td></tr>
+      <tr><td class="mono">x18–x27</td><td><span class="reg">s2–s11</span></td><td>saved registers</td><td><strong class="bright">Yes — callee-saved</strong></td></tr>
+      <tr><td class="mono">x28–x31</td><td><span class="reg">t3–t6</span></td><td>temporaries</td><td><strong class="bright">No — caller-saved</strong></td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout note">
+    <span class="badge">Read it as two rules</span>
+    <div>
+      <ul>
+        <li><strong class="bright">Caller-saved</strong> (<span class="reg">t0–t6</span>,
+          <span class="reg">a0–a7</span>): a <code>call</code> may destroy these. If you need a value
+          <em>after</em> a call, it must <strong>not</strong> be sitting in one.</li>
+        <li><strong class="bright">Callee-saved</strong> (<span class="reg">s0–s11</span>,
+          <span class="reg">ra</span>, <span class="reg">sp</span>): preserved across a call —
+          <em>but</em> if a function uses an <span class="reg">s</span>-register, it must save and
+          restore it itself, and any non-leaf function must save <span class="reg">ra</span> because
+          its own <code>call</code> overwrites it.</li>
+      </ul>
+      The Quick Guide's column is labelled <span class="sv">"Sparas av"</span> (saved by):
+      <span class="sv">anropad</span> = callee, <span class="sv">anropande</span> = caller.
+    </div>
+  </div>
+
+  <p>
+    The calling-convention recipe the Quick Guide gives — <span class="sv">prolog</span> /
+    <span class="sv">epilog</span> — is exactly the stack frame you see in the correct E-pattern
+    answers: reserve stack, save <span class="reg">ra</span> and any <span class="reg">s</span>-registers
+    you'll use, do the work, restore them, free the stack, <code>ret</code>.
+  </p>
+
+  <h2 id="quickguide">Where everything lives in the Quick Guide</h2>
+  <p>
+    You don't memorise opcodes — you find them fast. The pages you'll flip to (Quick Guide MD307):
+  </p>
+  <table>
+    <thead><tr><th>You need…</th><th>Quick Guide section</th></tr></thead>
+    <tbody>
+      <tr><td>caller/callee-saved, prolog/epilog</td><td><span class="sv">Registeruppsättning och kompilatorkonventioner</span> (p.4)</td></tr>
+      <tr><td>load/store, ALU, shifts, branches</td><td><span class="sv">RISC-V instruktionsuppsättning</span> (p.5–7)</td></tr>
+      <tr><td><code>li</code>, <code>la</code>, <code>mv</code>, <code>neg</code>, <code>j</code>, <code>call</code>, <code>ret</code>, <code>bgt</code>, <code>ble</code>…</td><td>the <span class="sv">"Pseudo instruktioner"</span> sub-tables (p.5–7)</td></tr>
+      <tr><td>relation → branch, and its complement</td><td>the <span class="sv">relationsoperatorer och branch</span> table (p.7)</td></tr>
+      <tr><td><code>csrw</code>/<code>csrr</code>, <code>mret</code></td><td>RV32 "Zicsr" + <span class="sv">Diverse</span> (p.7)</td></tr>
+      <tr><td><code>.space</code>, <code>.align</code>, <code>.word</code>, <code>.org</code>, <code>.section</code></td><td><span class="sv">Typiska assemblerdirektiv</span> (p.9)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout gotcha">
+    <span class="badge">Not all of it is standard</span>
+    <div>
+      Half the mnemonics you'll write are <strong class="bright">pseudo-instructions</strong> the
+      Quick Guide defines (<code>mv</code> = <code>addi rd,rs,0</code>, <code>neg</code> =
+      <code>sub rd,x0,rs</code>, <code>j</code> = <code>jal x0,offset</code>,
+      <code>ret</code> = <code>jalr x0,x1,0</code>, <code>call</code>,
+      <code>bgt</code>/<code>ble</code>/<code>bgtu</code>/<code>bleu</code>, <code>li</code>,
+      <code>la</code>). And a trap mnemonic like <code>shl</code> appears in
+      <em>wrong</em> answer variants precisely because it is <strong>not</strong> in the Quick Guide
+      at all — the real shift is <code>sll</code>/<code>slli</code>. If a variant uses a mnemonic you
+      can't find in the guide, that's your tell.
+    </div>
+  </div>
+
+  <h2 id="typed">Pattern A — typed memory access &amp; array indexing</h2>
+  <p>
+    Globals are reached with <code>la</code> (load the address) then a load/store. The two things the
+    distractors get wrong are the <strong class="bright">access width</strong> and the
+    <strong class="bright">index scaling</strong>.
+  </p>
+
+  <h3>Width and sign follow the C type</h3>
+  <table>
+    <thead><tr><th>C type</th><th>Size</th><th>Load</th><th>Store</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">signed char</td><td>1</td><td><span class="reg">lb</span> (sign-extend)</td><td><span class="reg">sb</span></td></tr>
+      <tr><td class="mono">unsigned char</td><td>1</td><td><span class="reg">lbu</span> (zero-extend)</td><td><span class="reg">sb</span></td></tr>
+      <tr><td class="mono">short</td><td>2</td><td><span class="reg">lh</span> (sign-extend)</td><td><span class="reg">sh</span></td></tr>
+      <tr><td class="mono">unsigned short</td><td>2</td><td><span class="reg">lhu</span> (zero-extend)</td><td><span class="reg">sh</span></td></tr>
+      <tr><td class="mono">int / unsigned int / pointer</td><td>4</td><td><span class="reg">lw</span></td><td><span class="reg">sw</span></td></tr>
+    </tbody>
+  </table>
+  <p>Scaling: address = <code>base + index × sizeof(element)</code>. Multiply by a power of two with
+    <code>slli</code> (shift-left-logical-immediate):</p>
+  <ul>
+    <li><code>char[]</code> → ×1 → no shift</li>
+    <li><code>short[]</code> → ×2 → <code>slli t,t,1</code></li>
+    <li><code>int[]</code> → ×4 → <code>slli t,t,2</code></li>
+  </ul>
+
+  <h3>Worked: <code>d[a + b] = c;</code></h3>
+  <p>
+    From 2025-03-17 §1b. Types: <code>a</code> is <code>unsigned short</code>, <code>b</code> is
+    <code>unsigned char</code>, <code>c</code> is <code>signed short</code>, and
+    <code>d</code> is <code>int[20]</code>.
+  </p>
+
+  <div class="compare">
+    <div class="col good">
+      <h5>Correct (option C)</h5>
+      <pre><span class="k">la</span>   <span class="reg">t0</span>, a
+<span class="k">lhu</span>  <span class="reg">t0</span>, <span class="n">0</span>(<span class="reg">t0</span>)   <span class="c"># a: unsigned short → zero-extend</span>
+<span class="k">la</span>   <span class="reg">t1</span>, b
+<span class="k">lbu</span>  <span class="reg">t1</span>, <span class="n">0</span>(<span class="reg">t1</span>)   <span class="c"># b: unsigned char → zero-extend</span>
+<span class="k">add</span>  <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="reg">t1</span>  <span class="c"># index = a + b</span>
+<span class="k">slli</span> <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="n">2</span>   <span class="c"># × 4  (sizeof int)</span>
+<span class="k">la</span>   <span class="reg">t1</span>, d
+<span class="k">add</span>  <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="reg">t1</span>  <span class="c"># &amp;d[a+b]</span>
+<span class="k">la</span>   <span class="reg">t2</span>, c
+<span class="k">lh</span>   <span class="reg">t2</span>, <span class="n">0</span>(<span class="reg">t2</span>)   <span class="c"># c: signed short → SIGN-extend</span>
+<span class="k">sw</span>   <span class="reg">t2</span>, <span class="n">0</span>(<span class="reg">t0</span>)   <span class="c"># store 4 bytes into int[]</span></pre>
+    </div>
+    <div class="col bad">
+      <h5>How the distractors break</h5>
+      <pre><span class="c"># A: sh instead of sw</span>
+<span class="k">sh</span>   <span class="reg">t2</span>, <span class="n">0</span>(<span class="reg">t0</span>)   <span class="c"># writes 2 of 4 bytes ✗</span>
+
+<span class="c"># B: slli ...,4  → ×16, wrong scale ✗</span>
+<span class="c"># D: lw on a/b → reads 4 bytes of a 2/1-byte var ✗</span>
+<span class="c"># F: no slli at all → byte-offset index ✗</span>
+
+<span class="c"># G: lhu for c  (c is SIGNED short)</span>
+<span class="k">lhu</span>  <span class="reg">t2</span>, <span class="n">0</span>(<span class="reg">t2</span>)   <span class="c"># zero-extends a signed value ✗</span></pre>
+    </div>
+  </div>
+
+  <div class="callout tip">
+    <span class="badge">Three-second check</span>
+    <div>
+      For every <code>l*</code>/<code>s*</code>: does the letter (<code>b/h/w</code>) match the type's
+      <em>size</em>, and does <code>u</code>-vs-not match the type's <em>signedness</em>? For every
+      array access: is there a <code>slli</code> by <code>log2(sizeof element)</code>? The store into
+      <code>d[]</code> is <code>sw</code> because <code>d</code> is <code>int[]</code> — even though
+      <code>c</code> is a <code>short</code>, you stored a sign-extended 32-bit value.
+    </div>
+  </div>
+
+  <h2 id="data">Pattern B — assembler data declarations</h2>
+  <p>
+    Given C globals, pick the assembly that reserves the right storage. The whole question turns on
+    one distinction in the Quick Guide's <span class="sv">assemblerdirektiv</span> table:
+  </p>
+
+  <table>
+    <thead><tr><th>Directive</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">.space n</td><td>reserve <strong class="bright">n bytes</strong>, initialised to 0 (use for arrays and zero-initialised globals)</td></tr>
+      <tr><td class="mono">.byte v…</td><td>emit <strong>one byte per argument</strong>, each holding that <em>value</em></td></tr>
+      <tr><td class="mono">.hword v…</td><td>emit one 2-byte half per argument, holding that value</td></tr>
+      <tr><td class="mono">.word v…</td><td>emit one 4-byte word per argument, holding that value</td></tr>
+      <tr><td class="mono">.align n</td><td>force the next address to be divisible by <strong class="bright">2<sup>n</sup></strong> (<code>.align 1</code>→/2, <code>.align 2</code>→/4, <code>.align 3</code>→/8)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout gotcha">
+    <span class="badge">The trap, every time</span>
+    <div>
+      <code>vi: .word 100</code> does <strong class="bright">not</strong> make an array of 100 words —
+      it emits <em>one</em> word with the value 100. To reserve <code>int vi[100]</code> you need
+      <code>vi: .space 400</code> (100 × 4 bytes). Likewise <code>.byte 400</code> is a single byte,
+      not 400 of them. Typed directives take <em>values</em>; <code>.space</code> takes a
+      <em>byte count</em>.
+    </div>
+  </div>
+
+  <h3>Worked: declare <code>short a,b,c; int index; int vi[100];</code></h3>
+  <p>From 2024-03-11 §1b. Correct answer (option E):</p>
+  <pre class="pre-title">CORRECT — reserves bytes, aligns each variable</pre>
+  <pre><span class="kw">.align</span> <span class="n">1</span>            <span class="c"># 2-byte align for the shorts</span>
+a:  <span class="kw">.space</span> <span class="n">2</span>
+b:  <span class="kw">.space</span> <span class="n">2</span>
+c:  <span class="kw">.space</span> <span class="n">2</span>
+<span class="kw">.align</span> <span class="n">2</span>            <span class="c"># 4-byte align for the ints</span>
+index:  <span class="kw">.space</span> <span class="n">4</span>
+vi:     <span class="kw">.space</span> <span class="n">400</span>     <span class="c"># int[100] = 100 × 4 bytes</span></pre>
+  <p>
+    The 2025-03-17 §1a version (<code>short a,b,c; int d[20];</code>, answer G) is the same idea:
+    <code>.align 1</code> before the shorts, then <code>.align 2</code> and <code>d: .space 80</code>
+    for the 20-element <code>int</code> array. Distractors there omit the <code>.align 1</code> before
+    <code>c</code> (mis-aligns it), or use <code>.hword 2</code> which writes the value 2 instead of
+    reserving zeroed space.
+  </p>
+
+  <h2 id="pack">Pattern C — bit-packing with shift + OR</h2>
+  <p>
+    Pack several fields into one word: shift each into place, OR them together. The register layout
+    asked for in 2024-03-11 §2 (<code>pack(year, month, day)</code>):
+  </p>
+
+  <table style="text-align:center; font-size:0.82em;">
+    <thead><tr><th>31 — 9</th><th>8 — 5</th><th>4 — 0</th></tr></thead>
+    <tbody>
+      <tr><td><code>year</code> (&lt;&lt; 9)</td><td><code>month</code> (&lt;&lt; 5)</td><td><code>day</code></td></tr>
+    </tbody>
+  </table>
+
+  <p>Args arrive in <span class="reg">a0</span>=year, <span class="reg">a1</span>=month,
+    <span class="reg">a2</span>=day. Correct answer (option B):</p>
+
+  <div class="compare">
+    <div class="col good">
+      <h5>Correct</h5>
+      <pre><span class="fn">pack:</span>
+  <span class="k">slli</span> <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="n">9</span>   <span class="c"># year &lt;&lt; 9</span>
+  <span class="k">slli</span> <span class="reg">a1</span>, <span class="reg">a1</span>, <span class="n">5</span>   <span class="c"># month &lt;&lt; 5</span>
+  <span class="k">or</span>   <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="reg">a1</span>
+  <span class="k">or</span>   <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="reg">a2</span>  <span class="c"># | day</span>
+  <span class="k">ret</span></pre>
+    </div>
+    <div class="col bad">
+      <h5>The three distractor families</h5>
+      <pre><span class="c"># shl — NOT a RISC-V instruction</span>
+<span class="k">shl</span>  <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="n">9</span>      <span class="c"># ✗ invalid mnemonic</span>
+
+<span class="c"># srli — shifts the WRONG direction</span>
+<span class="k">srli</span> <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="n">9</span>      <span class="c"># ✗ right shift</span>
+
+<span class="c"># ori — second operand must be an IMMEDIATE</span>
+<span class="k">ori</span>  <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="reg">a1</span>     <span class="c"># ✗ a1 is a register</span></pre>
+    </div>
+  </div>
+
+  <div class="callout note">
+    <span class="badge">Mnemonic discipline</span>
+    <div>
+      <code>slli</code>/<code>srli</code> shift by an <em>immediate</em>; <code>sll</code>/<code>srl</code>
+      shift by a <em>register</em>. <code>or</code> takes two registers; <code>ori</code> takes a
+      register and an immediate. Mixing them up is the entire point of this question. The
+      <code>i</code> suffix always means "the last operand is an immediate constant".
+    </div>
+  </div>
+
+  <h2 id="loop">Pattern D — translating a loop (branch on the complement)</h2>
+  <p>
+    A C loop <code>while (cond) { body }</code> becomes: test at the top, and
+    <strong class="bright">branch out of the loop when the <em>complement</em> of
+    <code>cond</code> is true</strong>. The Quick Guide prints the complement of every relation
+    (<code>&lt;=</code> ↔ <code>&gt;</code>, <code>&lt;</code> ↔ <code>&gt;=</code>, …) and the signed
+    vs unsigned branch for each.
+  </p>
+
+  <h3>Worked: <code>for (i = 0; i &lt;= a; i++) b = b + b;</code></h3>
+  <p>
+    From 2025-03-17 §2a. <code>a</code> in <span class="reg">a0</span>, <code>b</code> in
+    <span class="reg">a1</span>, return value an <code>int</code>. The continue-condition is
+    <code>i &lt;= a</code>; its complement is <code>i &gt; a</code> → exit with <code>bgt</code>.
+  </p>
+
+  <pre class="pre-title">CORRECT — option C (option F is equivalent)</pre>
+  <pre><span class="fn">f:</span>
+  <span class="k">li</span>   <span class="reg">t0</span>, <span class="n">0</span>          <span class="c"># i = 0</span>
+<span class="fn">l:</span>
+  <span class="k">bgt</span>  <span class="reg">t0</span>, <span class="reg">a0</span>, <span class="fn">r</span>     <span class="c"># exit when i &gt; a   (complement of i &lt;= a)</span>
+  <span class="k">addi</span> <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="n">1</span>     <span class="c"># i++</span>
+  <span class="k">add</span>  <span class="reg">a1</span>, <span class="reg">a1</span>, <span class="reg">a1</span>    <span class="c"># b = b + b</span>
+  <span class="k">j</span>    <span class="fn">l</span>
+<span class="fn">r:</span>
+  <span class="k">mv</span>   <span class="reg">a0</span>, <span class="reg">a1</span>         <span class="c"># return value MUST land in a0</span>
+  <span class="k">ret</span></pre>
+
+  <div class="callout gotcha">
+    <span class="badge">Why each wrong variant is wrong</span>
+    <div>
+      <ul>
+        <li><strong>A</strong> — drops <code>mv a0, a1</code>: the result never reaches the return
+          register, so <code>f</code> returns garbage.</li>
+        <li><strong>B</strong> — <code>bge</code> (exit when <code>i &gt;= a</code>): one iteration too
+          few. <strong>D</strong> — <code>blt</code> (exit when <code>i &lt; a</code>): runs far too long.
+          <strong>G</strong> — <code>ble</code>: exits on the first test, body never runs.</li>
+        <li><strong>H</strong> — no <code>j l</code>: there is no loop at all.</li>
+      </ul>
+      Two rules carry this whole pattern: <strong class="bright">the return value ends in
+      <span class="reg">a0</span></strong>, and <strong class="bright">the exit branch is the
+      complement of the C condition</strong> — with the unsigned variant
+      (<code>bgtu</code>/<code>bgeu</code>/…) when the operands are unsigned.
+    </div>
+  </div>
+
+  <h3>Worked: a loop with a memory side-effect</h3>
+  <p>
+    2024-05-31 §1 — <code>convert</code> walks a <code>signed char *</code> string, negates every
+    negative byte in place, and counts how many it changed. Correct answer (option F):
+  </p>
+  <pre class="pre-title">CORRECT — note lb/sb (byte), and j not call</pre>
+  <pre><span class="c"># a0: cp   t0: converted</span>
+<span class="fn">convert:</span>
+  <span class="k">li</span>   <span class="reg">t0</span>, <span class="n">0</span>
+<span class="fn">L1:</span>
+  <span class="k">lb</span>   <span class="reg">t1</span>, <span class="n">0</span>(<span class="reg">a0</span>)     <span class="c"># *cp  (signed char → lb)</span>
+  <span class="k">beq</span>  <span class="reg">t1</span>, <span class="reg">zero</span>, <span class="fn">L3</span>  <span class="c"># *cp == 0 → done</span>
+  <span class="k">bge</span>  <span class="reg">t1</span>, <span class="reg">zero</span>, <span class="fn">L2</span>  <span class="c"># *cp &gt;= 0 → skip negation</span>
+  <span class="k">neg</span>  <span class="reg">t1</span>, <span class="reg">t1</span>
+  <span class="k">sb</span>   <span class="reg">t1</span>, <span class="n">0</span>(<span class="reg">a0</span>)     <span class="c"># write the byte back (sb)</span>
+  <span class="k">addi</span> <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="n">1</span>
+<span class="fn">L2:</span>
+  <span class="k">addi</span> <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="n">1</span>     <span class="c"># cp++  (char* → +1 byte)</span>
+  <span class="k">j</span>    <span class="fn">L1</span>
+<span class="fn">L3:</span>
+  <span class="k">mv</span>   <span class="reg">a0</span>, <span class="reg">t0</span>
+  <span class="k">ret</span></pre>
+  <p>The distractors here use <code>lw</code>/<code>sw</code> (touches 4 bytes of a
+    <code>char</code>), or <code>call loop</code> instead of <code>j loop</code> — and
+    <code>call</code> overwrites <span class="reg">ra</span> on every iteration, wrecking the eventual
+    <code>ret</code>.</p>
+
+  <h2 id="calls">Pattern E — function calls: <code>ra</code> and the s-registers</h2>
+  <p>
+    This is the highest-value pattern and the one most often gotten wrong. The moment a function
+    <code>call</code>s another function, three obligations appear:
+  </p>
+  <ol class="steps">
+    <li><h3>Save <code>ra</code></h3><p>Your own <code>call</code> overwrites <span class="reg">ra</span>. A non-leaf function must push it (<code>sw ra, …(sp)</code>) and restore it before <code>ret</code>.</p></li>
+    <li><h3>Carry live values in s-registers</h3><p>Anything in <span class="reg">t0–t6</span> or <span class="reg">a0–a7</span> is <em>gone</em> after a <code>call</code>. A value you still need afterward must be moved into a callee-saved <span class="reg">s</span>-register first.</p></li>
+    <li><h3>Save the s-registers you use</h3><p><span class="reg">s</span>-registers belong to your caller. If you write one, push it on entry and pop it on exit. Allocate enough stack for <em>all</em> of it.</p></li>
+  </ol>
+
+  <h3>Worked: two calls, one value to carry</h3>
+  <p>
+    2024-05-31 §3 — <code>short func()</code> computes <code>x = foo2(f)</code>, then
+    <code>foo1(c, x) + x</code>. The value <code>x</code> has to survive the second call. Correct
+    answer (option E):
+  </p>
+  <pre class="pre-title">CORRECT — x lives in s0 across the second call</pre>
+  <pre><span class="fn">func:</span>
+  <span class="k">addi</span> <span class="reg">sp</span>, <span class="reg">sp</span>, <span class="n">-8</span>
+  <span class="k">sw</span>   <span class="reg">ra</span>, <span class="n">4</span>(<span class="reg">sp</span>)      <span class="c"># non-leaf → save ra</span>
+  <span class="k">sw</span>   <span class="reg">s0</span>, <span class="n">0</span>(<span class="reg">sp</span>)      <span class="c"># we use s0 → save it for our caller</span>
+  <span class="k">la</span>   <span class="reg">t0</span>, f
+  <span class="k">lbu</span>  <span class="reg">a0</span>, <span class="n">0</span>(<span class="reg">t0</span>)
+  <span class="k">call</span> <span class="fn">foo2</span>             <span class="c"># x = foo2(f)</span>
+  <span class="k">mv</span>   <span class="reg">s0</span>, <span class="reg">a0</span>          <span class="c"># keep x in a callee-saved reg</span>
+  <span class="k">mv</span>   <span class="reg">a1</span>, <span class="reg">s0</span>          <span class="c"># 2nd arg = x</span>
+  <span class="k">la</span>   <span class="reg">t0</span>, c
+  <span class="k">lbu</span>  <span class="reg">a0</span>, <span class="n">0</span>(<span class="reg">t0</span>)
+  <span class="k">call</span> <span class="fn">foo1</span>             <span class="c"># foo1(c, x)</span>
+  <span class="k">add</span>  <span class="reg">a0</span>, <span class="reg">a0</span>, <span class="reg">s0</span>     <span class="c"># + x  (s0 survived the call)</span>
+  <span class="k">lw</span>   <span class="reg">s0</span>, <span class="n">0</span>(<span class="reg">sp</span>)
+  <span class="k">lw</span>   <span class="reg">ra</span>, <span class="n">4</span>(<span class="reg">sp</span>)
+  <span class="k">addi</span> <span class="reg">sp</span>, <span class="reg">sp</span>, <span class="n">8</span>
+  <span class="k">ret</span></pre>
+
+  <div class="callout gotcha">
+    <span class="badge">Each wrong variant maps to a broken rule</span>
+    <div>
+      <ul>
+        <li><strong>A</strong> — never saves <span class="reg">ra</span> → <code>ret</code> jumps into
+          <code>foo1</code>'s return address.</li>
+        <li><strong>B</strong> — keeps <code>x</code> in <span class="reg">a1</span>
+          (caller-saved) → destroyed by <code>call foo1</code>.</li>
+        <li><strong>F</strong> — keeps <code>x</code> in <span class="reg">t0</span>
+          (caller-saved) → same fate.</li>
+        <li><strong>C</strong> — uses <span class="reg">s0</span> but never saves it → corrupts the
+          caller's <span class="reg">s0</span>.</li>
+        <li><strong>D</strong> — allocates 4 bytes (<code>addi sp,sp,-4</code>) but writes
+          <code>sw ra, 4(sp)</code> — <em>outside</em> the frame. Stack corruption.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Worked: when the second call reuses the arguments</h3>
+  <p>
+    2025-03-17 §2b — <code>int f(int a,int b,int c,int d)</code> returns
+    <code>g(a,b,c,d) + g(d,b,c,a)</code>. This one is sharper: the second call needs
+    <code>b</code> and <code>c</code> <em>again</em>, but the first <code>call g</code> already
+    destroyed <span class="reg">a1</span> and <span class="reg">a2</span>. So <strong>all four
+    original arguments</strong> plus the first result have to be parked in callee-saved registers.
+    Correct answer (option H):
+  </p>
+  <pre class="pre-title">CORRECT — every value the 2nd call needs is in an s-register</pre>
+  <pre><span class="fn">f:</span>
+  <span class="k">addi</span> <span class="reg">sp</span>,<span class="reg">sp</span>,<span class="n">-32</span>
+  <span class="k">sw</span> <span class="reg">ra</span>,<span class="n">28</span>(<span class="reg">sp</span>)
+  <span class="k">sw</span> <span class="reg">s0</span>,<span class="n">24</span>(<span class="reg">sp</span>)
+  <span class="k">sw</span> <span class="reg">s1</span>,<span class="n">20</span>(<span class="reg">sp</span>)
+  <span class="k">sw</span> <span class="reg">s2</span>,<span class="n">16</span>(<span class="reg">sp</span>)
+  <span class="k">sw</span> <span class="reg">s3</span>,<span class="n">12</span>(<span class="reg">sp</span>)
+  <span class="k">sw</span> <span class="reg">s4</span>,<span class="n">8</span>(<span class="reg">sp</span>)
+  <span class="k">mv</span> <span class="reg">s4</span>,<span class="reg">a0</span>            <span class="c"># save a, b, c, d</span>
+  <span class="k">mv</span> <span class="reg">s3</span>,<span class="reg">a1</span>
+  <span class="k">mv</span> <span class="reg">s2</span>,<span class="reg">a2</span>
+  <span class="k">mv</span> <span class="reg">s1</span>,<span class="reg">a3</span>
+  <span class="k">call</span> <span class="fn">g</span>               <span class="c"># g(a,b,c,d)</span>
+  <span class="k">mv</span> <span class="reg">s0</span>,<span class="reg">a0</span>            <span class="c"># save first result</span>
+  <span class="k">mv</span> <span class="reg">a3</span>,<span class="reg">s4</span>            <span class="c"># rebuild args for g(d,b,c,a):</span>
+  <span class="k">mv</span> <span class="reg">a2</span>,<span class="reg">s2</span>            <span class="c">#   a0=d, a1=b, a2=c, a3=a</span>
+  <span class="k">mv</span> <span class="reg">a1</span>,<span class="reg">s3</span>
+  <span class="k">mv</span> <span class="reg">a0</span>,<span class="reg">s1</span>
+  <span class="k">call</span> <span class="fn">g</span>               <span class="c"># g(d,b,c,a)</span>
+  <span class="k">add</span> <span class="reg">a0</span>,<span class="reg">s0</span>,<span class="reg">a0</span>        <span class="c"># first + second</span>
+  <span class="k">lw</span> <span class="reg">ra</span>,<span class="n">28</span>(<span class="reg">sp</span>)
+  <span class="k">lw</span> <span class="reg">s0</span>,<span class="n">24</span>(<span class="reg">sp</span>)  <span class="c"># … restore s1–s4 …</span>
+  <span class="k">addi</span> <span class="reg">sp</span>,<span class="reg">sp</span>,<span class="n">32</span>
+  <span class="k">ret</span></pre>
+  <div class="callout note">
+    <span class="badge">The insight the question rewards</span>
+    <div>
+      It is tempting to save only <code>ra</code> and the first result. But the second call's
+      arguments <code>b</code> and <code>c</code> were in <span class="reg">a1</span>/<span class="reg">a2</span>,
+      which the first call clobbered — so they must be preserved too. Options B and E hold the first
+      result in <span class="reg">t0</span>/<span class="reg">t1</span> (destroyed by the second call); G
+      uses <span class="reg">t0</span> for the result. Only the variant that parks everything the second
+      call touches in <span class="reg">s</span>-registers is fully correct.
+    </div>
+  </div>
+
+  <h2 id="vectors">Pattern F — the interrupt vector table in assembly</h2>
+  <p>
+    The long-answer interrupt tasks (square-wave on SysTick, conveyor-belt START/STOP on EXTI)
+    include a short assembly fragment: <strong class="bright">build the vector table and point
+    <code>mtvec</code> at it</strong>. On MD307 these papers use <strong>vectored mode</strong>
+    (<code>mtvec</code> mode bits = <span class="mono">01</span>): on an interrupt the core jumps to
+    <code>BASE + cause × 4</code>, i.e. the table holds a <em>jump instruction</em> at offset
+    <code>IRQ × 4</code>.
+  </p>
+
+  <div class="callout note">
+    <span class="badge">The arithmetic</span>
+    <div>
+      Each table slot is 4 bytes. The slot for IRQ <code>k</code> sits at byte offset
+      <code>k × 4</code>. The Quick Guide's IRQ numbers feed straight in:
+      <span class="reg">SysTick</span> = 12 → <code>0x30</code>; <span class="reg">EXTI0</span> = 22 →
+      88; <span class="reg">EXTI1</span> = 23 → 92. Consecutive IRQs are consecutive 4-byte slots, so
+      two interrupts that share a handler are just two <code>j</code> instructions back to back.
+    </div>
+  </div>
+
+  <h3>Worked: SysTick handler, vectored mode</h3>
+  <p>2024-03-11 §4 — a 1 kHz square wave driven by a SysTick interrupt (IRQ 12).</p>
+  <pre class="pre-title">the target waveform (1 kHz, 50% duty)</pre>
+  <pre>     ┌─────┐     ┌─────┐     ┌─────┐
+─────┘     └─────┘     └─────┘     └───
+     │← ½T →│
+     T = 1 ms  →  toggle every ½T = 500 µs</pre>
+  <p>
+    The handler toggles the pin <em>once</em> per interrupt, so the pin period is twice the
+    interrupt interval: a 1 kHz wave needs a SysTick interrupt every 500 µs
+    (<code>CMPLR = 144 MHz × 500 µs − 1 = 71999</code>). The assembly below is just the vector
+    install; the ISR itself (toggle the pin, clear <code>STK_SR</code>) lives on the C side.
+  </p>
+  <pre class="pre-title">place the jump at IRQ 12 × 4 = 0x30, then set mtvec</pre>
+  <pre><span class="kw">.extern</span> systick_handler
+
+<span class="kw">.section</span> <span class="kw">.data</span>
+<span class="fn">vector_table:</span>
+    <span class="kw">.org</span> vector_table <span class="op">+</span> <span class="n">12</span> <span class="op">*</span> <span class="n">4</span>   <span class="c">/* IRQ 12 = SysTick, offset 0x30 */</span>
+    <span class="k">j</span>    <span class="fn">systick_handler</span>
+
+<span class="kw">.section</span> <span class="kw">.text</span>
+<span class="fn">init_interrupts:</span>
+    <span class="k">la</span>   <span class="reg">t0</span>, vector_table
+    <span class="k">ori</span>  <span class="reg">t0</span>, <span class="reg">t0</span>, <span class="n">1</span>          <span class="c">/* mode = 01, vectored */</span>
+    <span class="k">csrw</span> <span class="reg">mtvec</span>, <span class="reg">t0</span>
+    <span class="k">ret</span></pre>
+
+  <h3>Worked: two EXTI lines, one handler</h3>
+  <p>
+    2025-03-17 §6 / 2024-03-11 §6 — a CH32V307 drives a conveyor belt. Two momentary push-buttons
+    are wired to the board: <strong class="bright">START → PE0</strong> and
+    <strong class="bright">STOP → PE1</strong>, each pulling its pin high (rising edge) while pressed.
+    PE0 is EXTI line 0 (IRQ 22) and PE1 is EXTI line 1 (IRQ 23); both vector to a single handler
+    <code>at_irq</code>, which reads <code>GPIO_E_INDR</code> to decide whether to call
+    <code>start_machine()</code> or <code>stop_machine()</code>. The assembly only installs the two
+    vector slots.
+  </p>
+  <pre class="pre-title">two consecutive slots → two j's in a row</pre>
+  <pre><span class="kw">.extern</span> at_irq
+
+<span class="kw">.section</span> <span class="kw">.data</span>
+<span class="fn">vector_table:</span>
+    <span class="kw">.org</span> vector_table <span class="op">+</span> <span class="n">22</span> <span class="op">*</span> <span class="n">4</span>   <span class="c">/* EXTI0 = IRQ 22, offset 88 */</span>
+    <span class="k">j</span> <span class="fn">at_irq</span>                       <span class="c">/* slot 22 — EXTI0 */</span>
+    <span class="k">j</span> <span class="fn">at_irq</span>                       <span class="c">/* slot 23 — EXTI1, next 4 bytes */</span></pre>
+  <p>
+    The C side of these tasks (configure the pins, route AFIO, pick the edge, enable in EXTI + PFIC,
+    acknowledge the pending flag) is the EXTI recipe in <a href="03-exti.html">03 · EXTI</a> — the
+    assembly is only the table-and-<code>mtvec</code> step. Don't confuse the two
+    <code>mtvec</code> modes: vectored (<span class="mono">01</span>) jumps to
+    <code>BASE + cause×4</code> as above, while WCH table mode (<span class="mono">11</span>) makes
+    <code>BASE + IRQ×4</code> hold a handler <em>address</em> the core loads and jumps through.
+  </p>
+
+  <h2 id="method">A method for the assembly MCQ</h2>
+  <p>Run this in order before you commit to an answer. It catches every distractor family above.</p>
+  <ol class="steps">
+    <li><h3>Map variables to registers</h3><p>Parameters are <span class="reg">a0, a1, a2…</span> left to right. Globals are reached with <code>la</code> then a load. The return value will need to end in <span class="reg">a0</span>.</p></li>
+    <li><h3>Check every load/store width and sign</h3><p><code>b/h/w</code> must match the type's size; the <code>u</code> suffix must match unsigned. A <code>char*</code> uses <code>lb/sb</code>; an <code>int[]</code> uses <code>lw/sw</code>.</p></li>
+    <li><h3>Check index scaling</h3><p>Array index → <code>slli</code> by <code>log2(sizeof element)</code> (0/1/2 for char/short/int) before adding the base.</p></li>
+    <li><h3>Check the return value reaches <code>a0</code></h3><p>A missing <code>mv a0, …</code> is the single most common trap in loop questions.</p></li>
+    <li><h3>Check branch direction and signedness</h3><p>The exit branch is the <em>complement</em> of the C continue-condition (Quick Guide complement table). Unsigned operands → <code>bltu/bgeu/bgtu/bleu</code>.</p></li>
+    <li><h3>If there is a <code>call</code>: audit the frame</h3><p>Is <span class="reg">ra</span> saved and restored? Are values needed after the call in <span class="reg">s</span>-registers (not <span class="reg">t</span>/<span class="reg">a</span>)? Are the <span class="reg">s</span>-registers you use saved? Does the stack allocation cover every offset you write, and is <code>sp</code> restored by the same amount?</p></li>
+    <li><h3>Reject impossible mnemonics</h3><p><code>shl</code> isn't RISC-V; <code>ori reg,reg,reg</code> is malformed (<code>i</code> = immediate); <code>call loop</code> where <code>j loop</code> is meant silently destroys <span class="reg">ra</span>.</p></li>
+  </ol>
+
+  <h2 id="cheat">One-page cheat sheet</h2>
+  <div class="kv">
+    <div class="kv-row"><div class="k">Args / return</div><div class="v"><span class="reg">a0–a7</span> in, <span class="reg">a0</span> (and <span class="reg">a1</span>) out. Caller-saved.</div></div>
+    <div class="kv-row"><div class="k">Scratch</div><div class="v"><span class="reg">t0–t6</span> — free to use, but <strong>destroyed by any <code>call</code></strong>.</div></div>
+    <div class="kv-row"><div class="k">Survives a call</div><div class="v"><span class="reg">s0–s11</span>, <span class="reg">ra</span>, <span class="reg">sp</span> — but you must save/restore the <span class="reg">s</span>-regs and <span class="reg">ra</span> yourself.</div></div>
+    <div class="kv-row"><div class="k">Load by type</div><div class="v">char→<code>lb/lbu</code>, short→<code>lh/lhu</code>, int/ptr→<code>lw</code>. <code>u</code> = zero-extend (unsigned).</div></div>
+    <div class="kv-row"><div class="k">Index an array</div><div class="v"><code>slli idx, idx, log2(size)</code> → <code>add</code> base → load/store with element width.</div></div>
+    <div class="kv-row"><div class="k">Shift / OR</div><div class="v"><code>slli</code>/<code>srli</code> = immediate; <code>sll</code>/<code>srl</code> = register. <code>or</code> reg+reg; <code>ori</code> reg+imm. No <code>shl</code>.</div></div>
+    <div class="kv-row"><div class="k">Loop</div><div class="v">test at top, exit on the <em>complement</em> condition; signed vs unsigned branch matters; close with <code>j</code> back.</div></div>
+    <div class="kv-row"><div class="k">Reserve data</div><div class="v"><code>.space N</code> = N zeroed bytes; <code>.word v</code> = one 4-byte word holding <code>v</code>; <code>.align n</code> → /2<sup>n</sup>.</div></div>
+    <div class="kv-row"><div class="k">Vector table</div><div class="v"><code>.org vt + IRQ*4</code> then <code>j handler</code>; <code>la</code>+<code>ori …,1</code>+<code>csrw mtvec</code> for vectored mode.</div></div>
+    <div class="kv-row"><div class="k">Common pseudo-ops</div><div class="v"><code>li</code> (imm), <code>la</code> (address), <code>mv</code> (copy), <code>neg</code>, <code>j</code>, <code>call</code>, <code>ret</code>, <code>bgt/ble/bgtu/bleu</code> — all defined in the Quick Guide.</div></div>
+  </div>
+
+  <div class="sources">
+    <h4>Sources</h4>
+    <ol>
+      <li><span class="src-tag">Quick Guide MD307, p.4</span> — register set and compiler conventions: the ABI table (<code>zero, ra, sp, t0–t6, s0–s11, a0–a7</code>) with the <span class="sv">"Sparas av"</span> caller/callee column, and the prolog/epilog steps that justify every stack frame on this page.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.5–7</span> — the RV32I/M instruction set; load/store width and sign (<code>lb/lbu/lh/lhu/lw</code>, <code>sb/sh/sw</code>); ALU and shift ops (<code>add/or/and</code>, <code>slli/srli</code> vs <code>sll/srl</code>); branches (<code>beq/bne/blt/bge/bltu/bgeu</code>); the pseudo-instruction tables (<code>li, la, mv, neg, j, call, ret, jr, csrw</code>) and the branch pseudos (<code>bgt, ble, bgtu, bleu</code>) with the relation→complement table.</li>
+      <li><span class="src-tag">Quick Guide MD307, p.9</span> — assembler directives: <code>.space</code> (reserve bytes), <code>.byte/.hword/.word/.dword</code> (emit initialised values), <code>.align n</code> (next address divisible by 2<sup>n</sup>), <code>.org</code>, <code>.section</code>, <code>.equ</code>.</li>
+      <li><span class="src-tag">Quick Guide MD307</span> — IRQ numbers used in the vector-table examples (SysTick 12, EXTI0 22, EXTI1 23) and the <code>mtvec</code> mode bits.</li>
+      <li><span class="src-tag">EDA488 practice exams (RISC-V)</span> — the worked tasks are drawn from the CSE practice papers <code>tenta_2024_03_11</code>, <code>tenta_2024_05_31</code> and <code>tenta_2025_03_17</code>; each correct listing and its distractor analysis follow those papers' published answers.</li>
+    </ol>
+    <p class="disclaimer">
+      Disclaimer: every mnemonic, pseudo-instruction, directive and register role on this page is the
+      one printed in the Quick Guide MD307 — nothing here assumes "standard RISC-V" behaviour the exam
+      reference doesn't itself state. The explanations of <em>why</em> each distractor fails are
+      composed from those definitions plus the practice papers' own answer keys. IRQ numbers and the
+      EXTI/SysTick configuration steps cross-reference <a href="02-pfic.html">02 · PFIC</a>,
+      <a href="03-exti.html">03 · EXTI</a> and <a href="07-systick.html">07 · SysTick</a>.
+    </p>
+  </div>
+
+  <div class="foot">
+    <a class="prev" href="10-memory-mapped-ports.html">Memory-mapped ports</a>
+    <a class="next" href="index.html">Back to overview</a>
+  </div>
+
+</main>
+</body>
+</html>
